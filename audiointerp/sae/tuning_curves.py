@@ -1,9 +1,11 @@
 """Tuning curves of frame SAE units against pitch: on voiced frames, the mean activation of
 every unit in each F0 bin, with F0 pooled over clips (a cnn frame sees 25 ms, so it cannot
 know a speaker's usual pitch). The correlation ratio (R² of the bin means) counts any shape,
-r² only a straight line: a ramp has both high, a bump only the correlation ratio.
+r² only a straight line: a ramp has both high, a bump only the correlation ratio. With
+--channels, the layer's own channels go through the same analysis as a reference.
 
     python -m audiointerp.sae.tuning_curves --dataset aibo --model wav2vec2-base
+    python -m audiointerp.sae.tuning_curves --dataset aibo --model wav2vec2-base --channels
 """
 import argparse
 import sys
@@ -22,13 +24,15 @@ from audiointerp.sae.model import sae_dir
 def voiced_units_and_f0(cfg, dataset, model, layer, sparsity):
     """SAE units, (voiced frames, units), and F0 in semitones and the clip each frame comes from,
     both (voiced frames,), of every clip with per-frame eGeMAPS; a frame is the mean over an
-    eGeMAPS window, as in frame_correlation."""
+    eGeMAPS window, as in frame_correlation. With sparsity None: the layer's own channels."""
     hf_cache = cfg["paths"]["hf_cache"]
     layout = conv_layout(AutoConfig.from_pretrained(cfg["models"][model]["hf_id"],
                                                     cache_dir=str(hf_cache) if hf_cache else None))
-    transforms = sae_transforms(cfg, dataset, model, [layer], sparsity)
-    if not transforms:
-        sys.exit(f"No {layer} frame SAE for {model} at sparsity {sparsity}; run audiointerp.sae.train_frames first.")
+    transforms = None
+    if sparsity is not None:
+        transforms = sae_transforms(cfg, dataset, model, [layer], sparsity)
+        if not transforms:
+            sys.exit(f"No {layer} frame SAE for {model} at sparsity {sparsity}; run audiointerp.sae.train_frames first.")
     names, units, egemaps, voiced = load_aligned(cfg, dataset, model, {layer: layout[layer]}, transforms)
     f0 = names.index(F0)
     return (torch.cat([u[v] for u, v in zip(units[layer], voiced)]),
@@ -84,48 +88,52 @@ def within_clip(units, expected, clip):
     return share, slope
 
 
-def plot_tuning(means, rate, centres, ratio, r2, top, model, path):
-    """One panel for each of the first 20 units in top: its mean activation and the share of
-    frames it fires on per F0 bin, each scaled to its own maximum, against the bin's median F0."""
+def plot_tuning(means, rate, centres, ratio, r2, top, model, title, kind, path):
+    """One panel for each of the first 20 units (or channels) in top: its mean activation and the
+    share of frames it fires on (is above 0) per F0 bin, each scaled to its own maximum, against
+    the bin's median F0."""
     hz = 27.5 * 2 ** (centres / 12)
     fig, axes = plt.subplots(4, 5, figsize=(12, 9), sharex=True, sharey=True)
     for ax, u in zip(axes.flat, top):
-        ax.plot(hz, means[:, u] / means[:, u].max(), color=model_color(model), marker="o", markersize=3,
+        ax.plot(hz, means[:, u] / means[:, u].abs().max(), color=model_color(model), marker="o", markersize=3,  # channels can be < 0
                 label="mean activation")
         ax.plot(hz, rate[:, u] / rate[:, u].max(), color=FALLBACK_COLOR, linestyle="--", label="share of frames it fires on")
-        ax.set_title(f"unit {u}\nη² {ratio[u]:.2f}, r²/η² {r2[u] / ratio[u]:.1f}, fires ≤ {rate[:, u].max():.0%}", fontsize=8)
+        ax.set_title(f"{kind} {u}\nη² {ratio[u]:.2f}, r²/η² {r2[u] / ratio[u]:.1f}, fires ≤ {rate[:, u].max():.0%}", fontsize=8)
         style_axes(ax, grid="both")
     for ax in axes[-1]:
         ax.set_xlabel("F0 (Hz), bin median")
     for ax in axes[:, 0]:
         ax.set_ylabel("scaled to own maximum")
     fig.legend(*axes.flat[0].get_legend_handles_labels(), loc="upper right", frameon=False, fontsize=9)
-    fig.suptitle(f"{model}: cnn SAE units with the most pitch dependence (η²), voiced frames", x=0.02, ha="left")
+    fig.suptitle(f"{model}: {title} with the most pitch dependence (η²), voiced frames", x=0.02, ha="left")
     save(fig, path)
 
 
 def main(args):
     cfg = load_config(args.config)
-    units, f0, clip = voiced_units_and_f0(cfg, args.dataset, args.model, args.layer, args.sparsity)
+    kind, title, suffix = (("channel", f"{args.layer} channels", "channels") if args.channels
+                           else ("unit", f"{args.layer} SAE units", f"s{args.sparsity}"))
+    units, f0, clip = voiced_units_and_f0(cfg, args.dataset, args.model, args.layer,
+                                          None if args.channels else args.sparsity)
     bin_of, centres = pitch_bins(f0)
     means, rate, ratio, r2 = tuning_curves(units, f0, bin_of)
     share, slope = within_clip(units, expected_activation(units, f0, bin_of, clip), clip)
     top = ratio.argsort(descending=True)[:20].tolist()
-    print(f"{args.model} {args.layer}: {len(f0)} voiced frames, {int((units > 0).any(dim=0).sum())} live units; "
-          f"a unit that ignores pitch gets η² of about {(len(centres) - 1) / (len(f0) - 1):.4f} by chance")
+    print(f"{args.model} {title}: {len(f0)} voiced frames, {int((units > 0).any(dim=0).sum())} live; "
+          f"a {kind} that ignores pitch gets η² of about {(len(centres) - 1) / (len(f0) - 1):.4f} by chance")
     print("bin medians (Hz): " + " ".join(f"{hz:.0f}" for hz in 27.5 * 2 ** (centres / 12)))
-    print(f"{'unit':>5} {'η²':>5} {'r²':>5} {'r²/η²':>6} {'peak bin':>8} {'fires ≤':>7} {'within':>6} {'slope':>5}  bump")
+    print(f"{kind:>7} {'η²':>5} {'r²':>5} {'r²/η²':>6} {'peak bin':>8} {'fires ≤':>7} {'within':>6} {'slope':>5}  bump")
     for u in top:
         peak = int(means[:, u].argmax())
         bump = r2[u] / ratio[u] < 0.5 and 0 < peak < len(centres) - 1  # fixed in hypotheses.md before running
-        print(f"{u:>5} {ratio[u]:5.2f} {r2[u]:5.2f} {r2[u] / ratio[u]:6.2f} {peak:>8} {rate[:, u].max():7.0%} "
+        print(f"{u:>7} {ratio[u]:5.2f} {r2[u]:5.2f} {r2[u] / ratio[u]:6.2f} {peak:>8} {rate[:, u].max():7.0%} "
               f"{share[u]:6.2f} {slope[u]:5.2f}  " + ("yes" if bump else ""))
-    out = sae_dir(cfg, args.dataset) / f"tuning_curves_{args.model}_{args.layer}_s{args.sparsity}.pt"
+    out = sae_dir(cfg, args.dataset) / f"tuning_curves_{args.model}_{args.layer}_{suffix}.pt"
     out.parent.mkdir(parents=True, exist_ok=True)
     torch.save({"means": means, "rate": rate, "centres": centres, "ratio": ratio, "r2": r2,
                 "within_share": share, "within_slope": slope}, out)
     print(f"Saved → {out}")
-    plot_tuning(means, rate, centres, ratio, r2, top, args.model, out.with_suffix(".png"))
+    plot_tuning(means, rate, centres, ratio, r2, top, args.model, title, kind, out.with_suffix(".png"))
 
 
 if __name__ == "__main__":
@@ -134,5 +142,6 @@ if __name__ == "__main__":
     parser.add_argument("--model", required=True)
     parser.add_argument("--layer", default="cnn")
     parser.add_argument("--sparsity", type=int, default=99)
+    parser.add_argument("--channels", action="store_true", help="The layer's own channels instead of SAE units, as reference.")
     parser.add_argument("--config", help="Config file (default: config.yaml).")
     main(parser.parse_args())
