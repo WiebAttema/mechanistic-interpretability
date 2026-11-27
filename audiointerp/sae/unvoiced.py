@@ -1,54 +1,66 @@
 """Do the pitch units of the cnn frame SAE fire without pitch? The unvoiced frames (F0 = 0) are
-split by loudness into pauses (quiet) and unvoiced speech such as /s/ (louder).
+split by loudness into pauses and unvoiced speech such as /s/. On AIBO the loudness of the
+unvoiced frames has one pause hump (0.04-0.08 sone) and then falls off smoothly into the speech
+range, so the middle is left out. Frames close to a voiced frame are left out too: their cnn
+frames still hear part of the vowel.
 
-    python -m audiointerp.sae.unvoiced --dataset aibo
+Needs the tuning curves of the units (sae/tuning_curves.py) to pick the top 20 and to give
+their firing share on voiced frames.
+
+    python -m audiointerp.sae.unvoiced --dataset aibo --model wav2vec2-base
 """
 import argparse
 
 import torch
+import torch.nn.functional as F
 
 from audiointerp.config import load_config
 from audiointerp.data import DATASETS
-from audiointerp.egemaps import egemaps_frames_dir
-from audiointerp.frame_correlation import F0
+from audiointerp.sae.model import sae_dir
+from audiointerp.sae.tuning_curves import aligned_units
 
 LOUDNESS = "Loudness_sma3"
 
 
-def loudness_and_voiced(cfg, dataset):
-    """Loudness (sone) and whether a frame is voiced, both (frames,), over every clip with
-    per-frame eGeMAPS, the frames in the same order as load_aligned."""
-    loudness, voiced = [], []
-    for path in sorted(egemaps_frames_dir(cfg, dataset).glob("*.pt")):
-        eg = torch.load(path, weights_only=True)
-        values = eg["values"][:-1]  # openSMILE's last frame is longer, load_aligned drops it too
-        loudness.append(values[:, eg["names"].index(LOUDNESS)])
-        voiced.append(values[:, eg["names"].index(F0)] > 0)
-    return torch.cat(loudness), torch.cat(voiced)
-
-
-def print_histogram(loudness, voiced, n_bins=25, width=40):
-    """Counts of unvoiced and voiced frames per bin of log loudness (equal steps in dB, so quiet
-    pauses and louder speech land in separate humps), with a bar for the unvoiced ones."""
-    x = loudness.clamp(min=1e-3).log10()
-    edges = torch.linspace(float(x.min()), float(x.max()), n_bins + 1)
-    bin_of = torch.bucketize(x, edges[1:-1])
-    unvoiced_n = torch.bincount(bin_of[~voiced], minlength=n_bins)
-    voiced_n = torch.bincount(bin_of[voiced], minlength=n_bins)
-    print(f"{'from sone':>9} {'unvoiced':>8} {'voiced':>7}")
-    for lo, u, v in zip(edges, unvoiced_n, voiced_n):
-        print(f"{10 ** lo:9.3f} {int(u):8d} {int(v):7d}  " + "#" * round(width * int(u) / int(unvoiced_n.max())))
+def frame_groups(egemaps, voiced, names, quiet=0.08, loud=0.2, gap=4):
+    """Pause frames (below quiet sone) and unvoiced speech frames (above loud sone), both
+    (frames,), over all clips; only unvoiced frames more than gap frames from any voiced frame.
+    eGeMAPS steps 10 ms with 20 ms windows and a cnn frame hears 12.5 ms on each side, so from
+    4 steps on no audio of the voiced window gets in."""
+    pause, speech = [], []
+    for e, v in zip(egemaps, voiced):
+        near = F.max_pool1d(v[None, None].float(), 2 * gap + 1, stride=1, padding=gap)[0, 0] > 0
+        loudness = e[:, names.index(LOUDNESS)]
+        pause.append(~near & (loudness < quiet))
+        speech.append(~near & (loudness > loud))
+    return torch.cat(pause), torch.cat(speech)
 
 
 def main(args):
     cfg = load_config(args.config)
-    loudness, voiced = loudness_and_voiced(cfg, args.dataset)
-    print(f"{len(voiced)} frames, {int(voiced.sum())} voiced, {int((~voiced).sum())} unvoiced")
-    print_histogram(loudness, voiced)
+    curves = torch.load(sae_dir(cfg, args.dataset) / f"tuning_curves_{args.model}_{args.layer}_s{args.sparsity}.pt",
+                        weights_only=True)
+    top = curves["ratio"].argsort(descending=True)[:20].tolist()
+    names, units, egemaps, voiced = aligned_units(cfg, args.dataset, args.model, args.layer, args.sparsity)
+    pause, speech = frame_groups(egemaps, voiced, names)
+    fires = torch.cat([u[:, top] for u in units]) > 0
+    print(f"{int(pause.sum())} pause frames (below 0.08 sone), {int(speech.sum())} unvoiced speech frames "
+          "(above 0.2 sone), none within 4 frames (40 ms) of a voiced frame")
+    print("share of frames a unit fires on; voiced: in its quietest and its busiest F0 bin")
+    print(f"{'unit':>5} {'kind':>6} {'voiced off':>10} {'voiced on':>9} {'pause':>6} {'unvoiced speech':>15}")
+    for i, u in enumerate(top):
+        rate = curves["rate"][:, u]
+        peak = int(curves["means"][:, u].argmax())
+        kind = "high" if peak >= len(rate) - 2 else "low" if peak <= 1 else "middle"
+        print(f"{u:>5} {kind:>6} {rate.min():10.0%} {rate.max():9.0%} {fires[pause, i].float().mean():6.0%} "
+              f"{fires[speech, i].float().mean():15.0%}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Do the pitch units fire on unvoiced frames?")
     parser.add_argument("--dataset", required=True, choices=DATASETS)
+    parser.add_argument("--model", required=True)
+    parser.add_argument("--layer", default="cnn")
+    parser.add_argument("--sparsity", type=int, default=99)
     parser.add_argument("--config", help="Config file (default: config.yaml).")
     main(parser.parse_args())

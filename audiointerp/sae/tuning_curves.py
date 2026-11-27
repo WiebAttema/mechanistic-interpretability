@@ -21,10 +21,10 @@ from audiointerp.plotting import FALLBACK_COLOR, model_color, save, style_axes
 from audiointerp.sae.model import sae_dir
 
 
-def voiced_units_and_f0(cfg, dataset, model, layer, sparsity):
-    """SAE units, (voiced frames, units), and F0 in semitones and the clip each frame comes from,
-    both (voiced frames,), of every clip with per-frame eGeMAPS; a frame is the mean over an
-    eGeMAPS window, as in frame_correlation. With sparsity None: the layer's own channels."""
+def aligned_units(cfg, dataset, model, layer, sparsity):
+    """For every clip with per-frame eGeMAPS: SAE units (frames, units), a frame being the mean
+    over an eGeMAPS window as in frame_correlation; the descriptors; and which frames are voiced.
+    Also the descriptor names. With sparsity None: the layer's own channels."""
     hf_cache = cfg["paths"]["hf_cache"]
     layout = conv_layout(AutoConfig.from_pretrained(cfg["models"][model]["hf_id"],
                                                     cache_dir=str(hf_cache) if hf_cache else None))
@@ -34,8 +34,15 @@ def voiced_units_and_f0(cfg, dataset, model, layer, sparsity):
         if not transforms:
             sys.exit(f"No {layer} frame SAE for {model} at sparsity {sparsity}; run audiointerp.sae.train_frames first.")
     names, units, egemaps, voiced = load_aligned(cfg, dataset, model, {layer: layout[layer]}, transforms)
+    return names, units[layer], egemaps, voiced
+
+
+def voiced_units_and_f0(cfg, dataset, model, layer, sparsity):
+    """SAE units, (voiced frames, units), and F0 in semitones and the clip each frame comes from,
+    both (voiced frames,), of every clip with per-frame eGeMAPS."""
+    names, units, egemaps, voiced = aligned_units(cfg, dataset, model, layer, sparsity)
     f0 = names.index(F0)
-    return (torch.cat([u[v] for u, v in zip(units[layer], voiced)]),
+    return (torch.cat([u[v] for u, v in zip(units, voiced)]),
             torch.cat([e[v, f0] for e, v in zip(egemaps, voiced)]),
             torch.cat([torch.full((int(v.sum()),), i) for i, v in enumerate(voiced)]))
 
