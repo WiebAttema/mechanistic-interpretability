@@ -149,11 +149,11 @@ def conv_layout(config):
     return dict(zip(layers, frame_layout(config.conv_kernel, config.conv_stride)))
 
 
-def sae_transforms(cfg, dataset, model, layers, sparsity):
-    """{layer: frames -> SAE units} for the layers that have a frame SAE at this sparsity."""
+def sae_transforms(cfg, dataset, model, layers, sparsity, seed=0):
+    """{layer: frames -> SAE units} for the layers that have a frame SAE at this sparsity (and seed)."""
     transforms = {}
     for layer in layers:
-        path = checkpoint_path(cfg, dataset, model, f"{layer}_frames", sparsity)
+        path = checkpoint_path(cfg, dataset, model, f"{layer}_frames", sparsity, seed)
         if path.exists():
             sae, ckpt = load_checkpoint(path)
             transforms[layer] = lambda a, sae=sae, ckpt=ckpt: encode(sae, a, ckpt["mu"], ckpt["sd"], "cpu")

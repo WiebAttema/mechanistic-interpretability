@@ -22,7 +22,7 @@ import math
 import numpy as np
 import torch
 import torch.nn.functional as F
-from transformers import AutoFeatureExtractor, Wav2Vec2Model, WhisperModel
+from transformers import AutoConfig, AutoFeatureExtractor, Wav2Vec2Model, WhisperModel
 
 from audiointerp.data import SAMPLING_RATE
 
@@ -59,16 +59,22 @@ class _Encoder:
 
 class Wav2Vec2Encoder(_Encoder):
     """wav2vec 2.0: seven conv blocks on the raw waveform (50 frames/s at the output),
-    then a transformer. The waveform is fed un-padded, so every frame is real speech."""
+    then a transformer. The waveform is fed un-padded, so every frame is real speech.
+    With random_init, the same architecture with untrained random weights (seed 0), as a control."""
 
     # The conv stack needs at least 400 samples to produce one frame.
     MIN_SAMPLES = 640
 
-    def __init__(self, hf_id, device, conv_layers=False, cache_dir=None):
+    def __init__(self, hf_id, device, conv_layers=False, cache_dir=None, random_init=False):
         super().__init__()
         self.device = device
         self.feature_extractor = AutoFeatureExtractor.from_pretrained(hf_id, cache_dir=cache_dir)
-        self.model = Wav2Vec2Model.from_pretrained(hf_id, cache_dir=cache_dir).to(device).eval()
+        if random_init:
+            torch.manual_seed(0)
+            model = Wav2Vec2Model(AutoConfig.from_pretrained(hf_id, cache_dir=cache_dir))
+        else:
+            model = Wav2Vec2Model.from_pretrained(hf_id, cache_dir=cache_dir)
+        self.model = model.to(device).eval()
 
         blocks = self.model.feature_extractor.conv_layers
         conv_names = [f"conv_{i}" for i in range(len(blocks) - 1)] if conv_layers else []
@@ -126,5 +132,7 @@ FAMILIES = {"wav2vec2": Wav2Vec2Encoder, "whisper": WhisperEncoder}
 
 
 def load_encoder(model_cfg, device, conv_layers=False, cache_dir=None):
-    """Build the encoder for one entry of the config's `models`."""
-    return FAMILIES[model_cfg["family"]](model_cfg["hf_id"], device, conv_layers, cache_dir)
+    """Build the encoder for one entry of the config's `models` (random_init: true for untrained
+    weights; wav2vec2 only)."""
+    extra = {"random_init": True} if model_cfg.get("random_init") else {}
+    return FAMILIES[model_cfg["family"]](model_cfg["hf_id"], device, conv_layers, cache_dir, **extra)

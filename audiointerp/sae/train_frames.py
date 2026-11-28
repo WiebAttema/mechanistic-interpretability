@@ -44,7 +44,8 @@ def main(args):
                               epochs=args.epochs, batch_size=args.batch_size, device=device, seed=args.seed,
                               verbose=True)
         test_mse = reconstruction_mse(sae, X[split["test"]], mu, sd, device)
-        save_checkpoint(checkpoint_path(cfg, args.dataset, args.model, f"{layer}_frames", args.sparsity), sae, mu, sd,
+        save_checkpoint(checkpoint_path(cfg, args.dataset, args.model, f"{layer}_frames", args.sparsity, args.seed),
+                        sae, mu, sd,
                         {"dataset": args.dataset, "model": args.model, "layer": layer, "sparsity": args.sparsity,
                          "val_mse": info["val_mse"], "test_mse": test_mse, "seed": args.seed, "max_z": args.max_z})
         print(f"{args.model} {layer}: {int(split['train'].sum())} train frames, k={k} of {args.dict_size} | "

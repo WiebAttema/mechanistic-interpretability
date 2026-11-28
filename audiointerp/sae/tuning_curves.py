@@ -21,7 +21,7 @@ from audiointerp.plotting import FALLBACK_COLOR, model_color, save, style_axes
 from audiointerp.sae.model import sae_dir
 
 
-def aligned_units(cfg, dataset, model, layer, sparsity):
+def aligned_units(cfg, dataset, model, layer, sparsity, seed=0):
     """For every clip with per-frame eGeMAPS: SAE units (frames, units), a frame being the mean
     over an eGeMAPS window as in frame_correlation; the descriptors; and which frames are voiced.
     Also the descriptor names. With sparsity None: the layer's own channels."""
@@ -30,17 +30,18 @@ def aligned_units(cfg, dataset, model, layer, sparsity):
                                                     cache_dir=str(hf_cache) if hf_cache else None))
     transforms = None
     if sparsity is not None:
-        transforms = sae_transforms(cfg, dataset, model, [layer], sparsity)
+        transforms = sae_transforms(cfg, dataset, model, [layer], sparsity, seed)
         if not transforms:
-            sys.exit(f"No {layer} frame SAE for {model} at sparsity {sparsity}; run audiointerp.sae.train_frames first.")
+            sys.exit(f"No {layer} frame SAE for {model} at sparsity {sparsity}, seed {seed}; "
+                     "run audiointerp.sae.train_frames first.")
     names, units, egemaps, voiced = load_aligned(cfg, dataset, model, {layer: layout[layer]}, transforms)
     return names, units[layer], egemaps, voiced
 
 
-def voiced_units_and_f0(cfg, dataset, model, layer, sparsity):
+def voiced_units_and_f0(cfg, dataset, model, layer, sparsity, seed=0):
     """SAE units, (voiced frames, units), and F0 in semitones and the clip each frame comes from,
     both (voiced frames,), of every clip with per-frame eGeMAPS."""
-    names, units, egemaps, voiced = aligned_units(cfg, dataset, model, layer, sparsity)
+    names, units, egemaps, voiced = aligned_units(cfg, dataset, model, layer, sparsity, seed)
     f0 = names.index(F0)
     return (torch.cat([u[v] for u, v in zip(units, voiced)]),
             torch.cat([e[v, f0] for e, v in zip(egemaps, voiced)]),
@@ -118,10 +119,11 @@ def plot_tuning(means, rate, centres, ratio, r2, top, model, title, kind, path):
 
 def main(args):
     cfg = load_config(args.config)
+    seed = f"_seed{args.seed}" if args.seed else ""  # as in the checkpoint name
     kind, title, suffix = (("channel", f"{args.layer} channels", "channels") if args.channels
-                           else ("unit", f"{args.layer} SAE units", f"s{args.sparsity}"))
+                           else ("unit", f"{args.layer} SAE units", f"s{args.sparsity}{seed}"))
     units, f0, clip = voiced_units_and_f0(cfg, args.dataset, args.model, args.layer,
-                                          None if args.channels else args.sparsity)
+                                          None if args.channels else args.sparsity, args.seed)
     bin_of, centres = pitch_bins(f0)
     means, rate, ratio, r2 = tuning_curves(units, f0, bin_of)
     share, slope = within_clip(units, expected_activation(units, f0, bin_of, clip), clip)
@@ -150,5 +152,6 @@ if __name__ == "__main__":
     parser.add_argument("--layer", default="cnn")
     parser.add_argument("--sparsity", type=int, default=99)
     parser.add_argument("--channels", action="store_true", help="The layer's own channels instead of SAE units, as reference.")
+    parser.add_argument("--seed", type=int, default=0, help="Which SAE training seed to load (train_frames --seed).")
     parser.add_argument("--config", help="Config file (default: config.yaml).")
     main(parser.parse_args())

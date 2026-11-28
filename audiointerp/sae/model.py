@@ -117,8 +117,10 @@ def sae_dir(cfg, dataset):
     return cfg["paths"]["output_dir"] / "sae" / dataset
 
 
-def checkpoint_path(cfg, dataset, model, layer, sparsity):
-    return sae_dir(cfg, dataset) / "checkpoints" / f"{model}_{layer}_s{sparsity}.pt"
+def checkpoint_path(cfg, dataset, model, layer, sparsity, seed=0):
+    """Seed 0 keeps the original names, so the existing checkpoints stay where they are."""
+    suffix = f"_seed{seed}" if seed else ""
+    return sae_dir(cfg, dataset) / "checkpoints" / f"{model}_{layer}_s{sparsity}{suffix}.pt"
 
 
 def lasso_coefs_path(cfg, dataset, model, layer, sparsity):

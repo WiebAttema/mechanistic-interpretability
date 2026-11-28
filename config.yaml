@@ -24,6 +24,10 @@ models:
   wav2vec2-large-emotion:
     hf_id: audeering/wav2vec2-large-robust-12-ft-emotion-msp-dim   # large-robust cut to 12 layers, fine-tuned for arousal/dominance/valence
     family: wav2vec2
+  wav2vec2-base-random:
+    hf_id: facebook/wav2vec2-base            # same architecture, untrained random weights (seed 0): control
+    family: wav2vec2
+    random_init: true
   whisper-small:
     hf_id: openai/whisper-small              # encoder only: 12 layers x 768
     family: whisper

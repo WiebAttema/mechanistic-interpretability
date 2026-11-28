@@ -19,6 +19,7 @@ from audiointerp.plotting import model_color, save, style_axes
 from audiointerp.sae.model import checkpoint_path, load_checkpoint, sae_dir
 
 PRE_COLOR = "#eb6834"  # second categorical slot; no model uses it
+ADD_COLOR = "#1baf7a"  # third categorical slot
 
 
 def channel_contributions(weights, mu, sd, channel_means):
@@ -70,6 +71,38 @@ def plot_pre_activation(pre, real, centres, units, model, path):
     save(fig, path)
 
 
+def plot_recipe(unit, weights, bias, mu, sd, channel_means, real, centres, model, path, n=4):
+    """How one unit gets its pitch tuning, in three steps: the tuning curves of its biggest
+    subtracted and added channels, relative to their usual value; the summed contribution of all
+    subtracted and of all added channels; their total with the bias, before and after the cut."""
+    hz = 27.5 * 2 ** (centres / 12)
+    z = (channel_means - mu) / sd  # (bins, channels), in standard deviations from the usual value
+    c = channel_contributions(weights, mu, sd, channel_means)
+    biggest = (c @ c.sum(dim=0)).argsort(descending=True).tolist()
+    fig, axes = plt.subplots(1, 3, figsize=(12, 3.8), sharex=True)
+    for added, color, kind in ((False, PRE_COLOR, "subtracted"), (True, ADD_COLOR, "added")):
+        chosen = [i for i in biggest if bool(weights[i] > 0) == added][:n]
+        for k, i in enumerate(chosen):
+            axes[0].plot(hz, z[:, i], color=color, linewidth=1.3,
+                         label=f"{kind}: channels {', '.join(map(str, chosen))}" if k == 0 else None)
+        axes[1].plot(hz, c[(weights > 0) == added].sum(dim=0), color=color, marker="o", markersize=3,
+                     label=f"all {kind} channels")
+    axes[2].plot(hz, pre_activation_curve(weights, bias, mu, sd, channel_means), color="#52514e", linestyle="--",
+                 marker="s", markersize=3, label="sum + bias (before the cut)")
+    axes[2].plot(hz, real, color=model_color(model), marker="o", markersize=3, label="real unit (after the cut)")
+    titles = (f"1. the biggest inputs of unit {unit}", "2. what they add to the unit", "3. together, then cut at 0")
+    ylabels = ("channel, sd from its usual value", "contribution (centred)", "mean per F0 bin")
+    for ax, title, ylabel in zip(axes, titles, ylabels):
+        ax.axhline(0, color="black", linewidth=0.8)
+        ax.set_title(title, fontsize=10)
+        ax.set_ylabel(ylabel)
+        ax.set_xlabel("F0 (Hz), bin median")
+        ax.legend(frameon=False, fontsize=7, loc="upper left")
+        ax.margins(y=0.25)  # room for the legend above the lines
+        style_axes(ax, grid="both")
+    save(fig, path)
+
+
 def main(args):
     cfg = load_config(args.config)
     sae, ckpt = load_checkpoint(checkpoint_path(cfg, args.dataset, args.model, f"{args.layer}_frames", args.sparsity))
@@ -95,6 +128,11 @@ def main(args):
                                     ckpt["sd"], channels["means"]) for u in args.plot]
         plot_pre_activation(pre, [units["means"][:, u] for u in args.plot], units["centres"], args.plot, args.model,
                             folder / f"unit_inputs_{args.model}_{args.layer}_s{args.sparsity}.png")
+    if args.recipe is not None:
+        u = args.recipe
+        plot_recipe(u, sae.encoder.weight[u].detach(), sae.encoder.bias[u].detach(), ckpt["mu"], ckpt["sd"],
+                    channels["means"], units["means"][:, u], units["centres"], args.model,
+                    folder / f"unit_recipe_{args.model}_{args.layer}_s{args.sparsity}_{u}.png")
 
 
 if __name__ == "__main__":
@@ -105,5 +143,7 @@ if __name__ == "__main__":
     parser.add_argument("--sparsity", type=int, default=99)
     parser.add_argument("--plot", nargs="+", type=int, default=[], metavar="UNIT",
                         help="Up to 4 units to plot before and after the ReLU, e.g. 3698 355 3529 3521.")
+    parser.add_argument("--recipe", type=int, metavar="UNIT",
+                        help="One unit to show step by step how its channels add up to its tuning, e.g. 355.")
     parser.add_argument("--config", help="Config file (default: config.yaml).")
     main(parser.parse_args())
