@@ -20,6 +20,8 @@ from audiointerp.plotting import model_color, save, style_axes
 from audiointerp.sae.model import sae_dir
 
 CHANNEL_COLOR = "#eb6834"  # second categorical slot; no model uses it
+TWIN_COLOR = "#1baf7a"  # third categorical slot
+TWINS = ((3698, 513), (355, 3770))  # seed 0 and seed 1 units with nearly the same tuning curve (notes section 9, step 9)
 ZOOM_UNITS = {3529: "low pitch switch", 3521: "middle window", 355: "high pitch switch"}
 ZOOM_CHANNEL = 192  # the rising channel with the most pitch dependence
 DESCRIPTORS = {"Loudness_sma3": "loudness", "alphaRatio_sma3": "alpha ratio", "hammarbergIndex_sma3": "Hammarberg index",
@@ -158,6 +160,36 @@ def plot_spread(units, channels, model, path, n=200, line=0.1):
     save(fig, path)
 
 
+def plot_robustness(seed0, seed1, channels, random_units, random_channels, model, path, n=200):
+    """Left: the twin units of two SAEs trained from different random starts, as the share of
+    frames they are on per F0 bin. Right: η² by rank of the SAE units and the channels, for the
+    trained CNN and for the same CNN with untrained random weights."""
+    hz = 27.5 * 2 ** (seed0["centres"] / 12)
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4))
+    for (u0, u1), color in zip(TWINS, (model_color(model), TWIN_COLOR)):
+        axes[0].plot(hz, 100 * seed0["rate"][:, u0], color=color, marker="o", markersize=4, label=f"unit {u0}, first SAE")
+        axes[0].plot(hz, 100 * seed1["rate"][:, u1], color=color, marker="s", markersize=4, linestyle="--",
+                     label=f"unit {u1}, second SAE")
+    axes[0].set_xlabel("F0 (Hz), bin median")
+    axes[0].set_ylabel("share of frames it is on (%)")
+    axes[0].set_title("Two SAEs from different random starts find the same detectors", fontsize=10)
+    for curves, label, color, style in ((seed0, "SAE units, trained CNN", model_color(model), "-"),
+                                        (channels, "channels, trained CNN", CHANNEL_COLOR, "-"),
+                                        (random_units, "SAE units, untrained CNN", model_color(model), "--"),
+                                        (random_channels, "channels, untrained CNN", CHANNEL_COLOR, "--")):
+        axes[1].plot(range(1, n + 1), curves["ratio"].sort(descending=True).values[:n], color=color, linestyle=style,
+                     linewidth=2, label=label)
+    axes[1].set_xlim(0, n)
+    axes[1].set_ylim(0, None)
+    axes[1].set_xlabel("rank, most pitch dependent first")
+    axes[1].set_ylabel("pitch dependence (η²)")
+    axes[1].set_title("An untrained CNN has almost no pitch to find", fontsize=10)
+    for ax in axes:
+        ax.legend(frameon=False, fontsize=8)
+        style_axes(ax, grid="both")
+    save(fig, path)
+
+
 def main(args):
     cfg = load_config(args.config)
     folder = sae_dir(cfg, args.dataset)
@@ -172,6 +204,13 @@ def main(args):
     plot_zoom(units, channels, args.model, folder / f"pitch_units_zoom_{tag}.png")
     plot_ranges(units, args.model, folder / f"pitch_ranges_{tag}.png")
     plot_spread(units, channels, args.model, folder / f"pitch_spread_{tag}.png")
+    seed1 = folder / f"tuning_curves_{tag}_seed1.pt"
+    random = f"tuning_curves_{args.model}-random_{args.layer}"
+    if seed1.exists() and (folder / f"{random}_s{args.sparsity}.pt").exists():
+        plot_robustness(units, torch.load(seed1, weights_only=True), channels,
+                        torch.load(folder / f"{random}_s{args.sparsity}.pt", weights_only=True),
+                        torch.load(folder / f"{random}_channels.pt", weights_only=True), args.model,
+                        folder / f"pitch_robustness_{tag}.png")
 
 
 if __name__ == "__main__":
