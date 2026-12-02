@@ -19,7 +19,7 @@ import numpy as np
 import torch
 
 from audiointerp.config import load_config
-from audiointerp.data import DATASETS, SAMPLING_RATE, label_names, load_audio, load_index
+from audiointerp.data import DATASETS, SAMPLING_RATE, frame_subset, label_names, load_audio, load_index
 
 # The seven factor families of Mariotte et al. 2025; the first keyword hit wins.
 FAMILY_RULES = [
@@ -68,10 +68,9 @@ def egemaps_frames_dir(cfg, dataset):
 
 def main_frames(args, cfg):
     """The 25 descriptors every 10 ms for the per-frame clips. frame_subset with the same
-    config, and so the same seed, picks the same clips as extract.py."""
+    config, and so the same seed, picks the same clips as extract.py. Clips that already
+    have a file are skipped."""
     import opensmile
-    from audiointerp.extract import frame_subset  # deferred: pulls in the encoders
-
     smile = opensmile.Smile(feature_set=opensmile.FeatureSet.eGeMAPSv02,
                             feature_level=opensmile.FeatureLevel.LowLevelDescriptors)
     clips = load_index(args.dataset, cfg)
@@ -83,6 +82,8 @@ def main_frames(args, cfg):
 
     for i in chosen:
         clip = clips[i]
+        if (out_dir / f"{clip.id}.pt").exists():
+            continue
         features = smile.process_signal(load_audio(clip.path, max_duration), SAMPLING_RATE)
         times = features.index  # (start, end) of every frame
         torch.save({"names": list(features.columns),

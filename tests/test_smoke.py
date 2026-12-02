@@ -10,6 +10,8 @@ MODULES = [
     "audiointerp.encoders", "audiointerp.activations", "audiointerp.extract", "audiointerp.probes",
     "audiointerp.layer_sweep", "audiointerp.egemaps", "audiointerp.sae.model", "audiointerp.sae.train",
     "audiointerp.sae.disentanglement", "audiointerp.sae.selective_units", "audiointerp.sae.factor_units",
+    "audiointerp.frame_correlation", "audiointerp.alignment", "audiointerp.architecture",
+    "audiointerp.sae.train_frames", "audiointerp.sae.tuning_curves", "audiointerp.sae.projection", "audiointerp.sae.splice",
 ]
 
 
@@ -55,3 +57,25 @@ def test_probe_learns_separable_data():
     _, val_uar = train_probe(LinearProbe(8, 2), X[:300], y[:300], X[300:], y[300:],
                              balanced_class_weights(y[:300], 2), "cpu", epochs=100, batch_size=32)
     assert val_uar > 0.9
+
+
+def test_frame_subset_keeps_earlier_clips():
+    from audiointerp.data import Clip, frame_subset
+
+    clips = [Clip(f"{i}.wav", "ab"[i % 2], "s") for i in range(300)]
+    cfg = {"split": "all", "seed": 0}
+    small = frame_subset(clips, ["a", "b"], "aibo", {**cfg, "per_class": 50})
+    large = frame_subset(clips, ["a", "b"], "aibo", {**cfg, "per_class": 100})
+    assert len(small) == 100 and len(large) == 200
+    assert all(large[i] == place for i, place in small.items())  # same clips at the same places
+
+
+def test_move_wide():
+    from audiointerp.frame_correlation import F0, WIDE_DELAY, move_wide
+
+    names = [F0, "Loudness_sma3"]
+    values = torch.arange(10.0)[:, None].repeat(1, 2)
+    moved = move_wide(names, values)
+    assert torch.equal(moved[:, 1], values[:, 1])  # 20 ms descriptors stay
+    assert torch.equal(moved[WIDE_DELAY:, 0], values[:-WIDE_DELAY, 0])  # 60 ms ones move later
+    assert (moved[:WIDE_DELAY, 0] == 0).all()

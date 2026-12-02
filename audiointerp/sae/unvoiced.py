@@ -15,7 +15,7 @@ import torch
 import torch.nn.functional as F
 
 from audiointerp.config import load_config
-from audiointerp.data import DATASETS
+from audiointerp.data import DATASETS, subset_suffix
 from audiointerp.sae.model import sae_dir
 from audiointerp.sae.tuning_curves import aligned_units
 
@@ -38,10 +38,12 @@ def frame_groups(egemaps, voiced, names, quiet=0.08, loud=0.2, gap=4):
 
 def main(args):
     cfg = load_config(args.config)
-    curves = torch.load(sae_dir(cfg, args.dataset) / f"tuning_curves_{args.model}_{args.layer}_s{args.sparsity}.pt",
+    curves = torch.load(sae_dir(cfg, args.dataset)
+                        / f"tuning_curves_{args.model}_{args.layer}_s{args.sparsity}{subset_suffix(args.subset)}.pt",
                         weights_only=True)
     top = curves["ratio"].argsort(descending=True)[:20].tolist()
-    names, units, egemaps, voiced = aligned_units(cfg, args.dataset, args.model, args.layer, args.sparsity)
+    names, units, egemaps, voiced = aligned_units(cfg, args.dataset, args.model, args.layer, args.sparsity,
+                                                  subset=args.subset)
     pause, speech = frame_groups(egemaps, voiced, names)
     fires = torch.cat([u[:, top] for u in units]) > 0
     print(f"{int(pause.sum())} pause frames (below 0.08 sone), {int(speech.sum())} unvoiced speech frames "
@@ -62,5 +64,6 @@ if __name__ == "__main__":
     parser.add_argument("--model", required=True)
     parser.add_argument("--layer", default="cnn")
     parser.add_argument("--sparsity", type=int, default=99)
+    parser.add_argument("--subset", type=int, default=0, help="Analysis subset of clips (data.analysis_clips).")
     parser.add_argument("--config", help="Config file (default: config.yaml).")
     main(parser.parse_args())

@@ -19,8 +19,8 @@ from sklearn.linear_model import LassoCV
 from transformers import AutoConfig
 
 from audiointerp.config import load_config
-from audiointerp.data import DATASETS
-from audiointerp.frame_correlation import conv_layout, load_aligned, per_descriptor, sae_transforms, zscore
+from audiointerp.data import DATASETS, subset_suffix
+from audiointerp.frame_correlation import layer_layout, load_aligned, per_descriptor, sae_transforms, zscore
 from audiointerp.sae.model import sae_dir
 
 
@@ -59,15 +59,15 @@ def lasso_scores(xs, ys, folds=5, n_penalties=6):
 def main(args):
     cfg = load_config(args.config)
     hf_cache = cfg["paths"]["hf_cache"]
-    layout = conv_layout(AutoConfig.from_pretrained(cfg["models"][args.model]["hf_id"],
+    layout = layer_layout(AutoConfig.from_pretrained(cfg["models"][args.model]["hf_id"],
                                                     cache_dir=str(hf_cache) if hf_cache else None))
     transforms = sae_transforms(cfg, args.dataset, args.model, args.layers, args.sparsity)
     if not transforms:
         sys.exit(f"No frame SAEs for {args.model} at sparsity {args.sparsity}; run audiointerp.sae.train_frames first.")
     layout = {layer: layout[layer] for layer in transforms}
 
-    names, channels, egemaps, voiced = load_aligned(cfg, args.dataset, args.model, layout)
-    _, units, _, _ = load_aligned(cfg, args.dataset, args.model, layout, transforms)
+    names, channels, egemaps, voiced = load_aligned(cfg, args.dataset, args.model, layout, subset=args.subset)
+    _, units, _, _ = load_aligned(cfg, args.dataset, args.model, layout, transforms, args.subset)
     scores = {}  # {layer: {"channels" or "units": (3, descriptors): R², completeness, effective number}}
     for layer in layout:
         scores[layer] = {kind: per_descriptor(lasso_scores, acts[layer], egemaps, voiced, names)
@@ -77,7 +77,8 @@ def main(args):
             c, u = scores[layer]["channels"][:, i], scores[layer]["units"][:, i]
             print(f"  {name[:26]:>26}  {c[0]:5.2f} {c[1]:5.2f} {c[2]:6.1f} | {u[0]:5.2f} {u[1]:5.2f} {u[2]:6.1f}")
 
-    out = sae_dir(cfg, args.dataset) / f"disentangle_frames_{args.model}_s{args.sparsity}.pt"
+    layers = "" if list(layout) == ["cnn"] else "_" + "_".join(layout)
+    out = sae_dir(cfg, args.dataset) / f"disentangle_frames_{args.model}_s{args.sparsity}{layers}{subset_suffix(args.subset)}.pt"
     out.parent.mkdir(parents=True, exist_ok=True)
     torch.save({"names": names, "scores": scores, "rows": ["r2", "completeness", "effective"]}, out)
     print(f"Saved → {out}")
@@ -90,5 +91,6 @@ if __name__ == "__main__":
     parser.add_argument("--layers", nargs="+", default=["cnn"],
                         help="Layers with a frame SAE. conv_0 is very slow: its channels move almost in lockstep.")
     parser.add_argument("--sparsity", type=int, default=99)
+    parser.add_argument("--subset", type=int, default=0, help="Analysis subset of clips (data.analysis_clips).")
     parser.add_argument("--config", help="Config file (default: config.yaml).")
     main(parser.parse_args())

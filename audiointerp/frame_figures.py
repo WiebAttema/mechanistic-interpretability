@@ -1,6 +1,6 @@
 """Figures for the frame analysis, drawn from saved results only:
 
-    <dataset>_<model>_regression.png       best single channel vs all channels, per conv layer
+    <dataset>_<model>_regression.png       best single channel vs all channels, per layer
     <dataset>_<model>_disentanglement.png  effective number of channels vs SAE units per descriptor
     <dataset>_<model>_sae_training.png     SAE training curves from train_frames logs (with --logs)
 
@@ -28,7 +28,7 @@ def short(name):
 
 
 def plot_regression(d, model, path):
-    """Per conv layer: r² of the best active channel and held-out R² of all channels together."""
+    """Per layer: r² of the best active channel and held-out R² of all channels together."""
     layers, x = d["layers"], range(len(d["layers"]))
     fig, axes = plt.subplots(1, len(DESCRIPTORS), figsize=(12, 3.8), sharey=True)
     for ax, (name, title) in zip(axes, DESCRIPTORS):

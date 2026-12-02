@@ -21,6 +21,9 @@ models:
   wav2vec2-base-960h:
     hf_id: facebook/wav2vec2-base-960h       # wav2vec2-base fine-tuned for ASR on LibriSpeech 960 h
     family: wav2vec2
+  wav2vec2-large-robust:
+    hf_id: facebook/wav2vec2-large-robust    # pretrained parent of the emotion model (24 layers, no fine-tuning)
+    family: wav2vec2
   wav2vec2-large-emotion:
     hf_id: audeering/wav2vec2-large-robust-12-ft-emotion-msp-dim   # large-robust cut to 12 layers, fine-tuned for arousal/dominance/valence
     family: wav2vec2
@@ -35,15 +38,22 @@ models:
 extraction:
   conv_layers: true     # true: also keep each earlier conv block (conv_0, conv_1, ...), not only the CNN output
 
-# Per-frame activations are stored for a class-stratified subset of clips only.
+# Per-frame activations are stored for a class-stratified subset of clips only. Every class's
+# clips are drawn in one fixed random order (seed), so raising per_class keeps the clips already
+# chosen. Analyses use them in subsets (--subset): 0 = the first subset_size of every class
+# (the original clips), 1 = the next subset_size (a control on other clips).
 frames:
-  per_class: 50          # clips per emotion class
+  per_class: 100         # clips per emotion class
+  subset_size: 50
   split: test            # train, val, test or all
   seed: 0
   dtype: float16
 
-# A few random frames of every clip (all splits), for SAEs on per-frame inputs.
+# A few random frames of every clip (all splits), for SAEs on per-frame inputs. One file per
+# layer; layers already sampled are skipped, so adding a layer here only samples that one.
 frame_sample:
-  layers: [conv_0, conv_1, conv_2, conv_3, conv_4, conv_5, cnn]   # layers a model lacks are skipped
+  layers: [conv_0, conv_1, conv_2, conv_3, conv_4, conv_5, cnn,
+           layer_0, layer_1, layer_2, layer_3, layer_4, layer_5, layer_6,
+           layer_7, layer_8, layer_9, layer_10, layer_11, layer_12]   # layers a model lacks are skipped
   per_clip: 20
   seed: 0

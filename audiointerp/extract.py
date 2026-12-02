@@ -2,9 +2,11 @@
 
 Every clip gets one mean-pooled vector per layer. A class-stratified subset of clips
 (config: frames) also gets its per-frame activations, which are too large to keep
-for everything. With frame_sample in the config, every clip also gives a few random
-frames of the chosen layers, for SAEs on per-frame inputs. Output goes to
-<cache_dir>/activations/<dataset>/<model>/; see activations.py for the file layout.
+for everything; clips that already have a file keep it. With frame_sample in the config,
+every clip also gives a few random frames of the chosen layers, for SAEs on per-frame
+inputs; layers that already have a sample on disk are skipped, so adding a layer to the
+list only samples that one. Output goes to <cache_dir>/activations/<dataset>/<model>/;
+see activations.py for the file layout.
 
     python -m audiointerp.extract --dataset emodb --model wav2vec2-base
     python -m audiointerp.extract --dataset aibo --model whisper-small --limit 3   # smoke test
@@ -15,25 +17,11 @@ import sys
 import numpy as np
 import torch
 
-from audiointerp.activations import activations_dir
+from audiointerp.activations import activations_dir, frame_sample_path, has_frame_sample
 from audiointerp.config import load_config
-from audiointerp.data import DATASETS, SAMPLING_RATE, label_names, load_audio, load_index, split_indices
+from audiointerp.data import DATASETS, SAMPLING_RATE, frame_subset, label_names, load_audio, load_index
 from audiointerp.encoders import load_encoder
 from audiointerp.utils import pick_device
-
-
-def frame_subset(clips, labels, dataset, frames_cfg):
-    """Indices of up to frames_cfg["per_class"] random clips per class from one split."""
-    if frames_cfg["split"] == "all":
-        pool = list(range(len(clips)))
-    else:
-        pool = split_indices([clip.speaker for clip in clips], dataset)[frames_cfg["split"]]
-    rng = np.random.RandomState(frames_cfg["seed"])
-    chosen = set()
-    for label in labels:
-        candidates = [i for i in pool if clips[i].label == label]
-        chosen.update(rng.permutation(candidates)[: frames_cfg["per_class"]].tolist())
-    return chosen
 
 
 def main(args):
@@ -58,9 +46,9 @@ def main(args):
     encoder = load_encoder(model_cfg, device, cfg["extraction"]["conv_layers"],
                            cache_dir=str(hf_cache) if hf_cache else None)
     sample_cfg = cfg.get("frame_sample")  # a few random frames of every clip, for per-frame SAEs
-    sample_layers = [name for name in sample_cfg["layers"] if name in encoder.layer_names] if sample_cfg else []
+    sample_layers = [name for name in sample_cfg["layers"] if name in encoder.layer_names
+                     and not has_frame_sample(cfg, args.dataset, args.model, name)] if sample_cfg else []
     sample = {name: {"frames": [], "clip": []} for name in sample_layers}
-    rng = np.random.RandomState(sample_cfg["seed"]) if sample_cfg else None
     if sample_layers:
         print(f"Sample  : {sample_cfg['per_clip']} random frames per clip of {', '.join(sample_layers)}")
 
@@ -74,11 +62,14 @@ def main(args):
         durations.append(len(signal) / SAMPLING_RATE)
         for name in sample_layers:
             n = len(acts[name])
+            # seeded by clip and frame count: the same frames for every layer at the same frame
+            # rate (cnn and the transformer layers), whatever other layers are sampled
+            rng = np.random.RandomState([sample_cfg["seed"], i, n])
             picked = torch.from_numpy(np.sort(rng.choice(n, min(n, sample_cfg["per_clip"]), replace=False)))
             sample[name]["frames"].append(acts[name][picked].to(frame_dtype))
             sample[name]["clip"].append(torch.full((len(picked),), i))
 
-        if i in frame_clips:
+        if i in frame_clips and not (out_dir / "frames" / f"{clip.id}.pt").exists():  # kept: analyses may be reading it
             torch.save({"file_path": clip.path, "label": labels.index(clip.label), "duration": durations[-1],
                         "activations": {name: frames.to(frame_dtype) for name, frames in acts.items()}},
                        out_dir / "frames" / f"{clip.id}.pt")
@@ -103,10 +94,10 @@ def main(args):
         "frame_clips": sorted(clips[i].id for i in frame_clips),
     }, path)
     print(f"Saved → {path}")
-    if sample_layers:
-        path = out_dir / "frame_sample.pt"
-        torch.save({name: {"frames": torch.cat(s["frames"]), "clip": torch.cat(s["clip"])}
-                    for name, s in sample.items()}, path)
+    for name, s in sample.items():
+        path = frame_sample_path(cfg, args.dataset, args.model, name)
+        path.parent.mkdir(exist_ok=True)
+        torch.save({"frames": torch.cat(s["frames"]), "clip": torch.cat(s["clip"])}, path)
         print(f"Saved → {path}")
 
 

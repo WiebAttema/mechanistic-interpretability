@@ -14,9 +14,9 @@ from transformers import AutoConfig
 
 from audiointerp.activations import load_frames
 from audiointerp.config import load_config
-from audiointerp.data import DATASETS, SAMPLING_RATE, load_audio, load_index
+from audiointerp.data import DATASETS, SAMPLING_RATE, analysis_clips, load_audio, load_index
 from audiointerp.egemaps import egemaps_frames_dir
-from audiointerp.frame_correlation import F0, align, conv_layout, frame_centres, sae_transforms
+from audiointerp.frame_correlation import F0, align, frame_centres, layer_layout, load_egemaps, sae_transforms
 from audiointerp.plotting import model_color, save
 from audiointerp.sae.model import sae_dir
 from audiointerp.sae.pitch_figure import on_ranges
@@ -33,10 +33,10 @@ def pick_clips(cfg, dataset, low, high, n):
     """The n clips with the most voiced frames both below low and above high Hz (the smaller of
     the two counts), so their pitch crosses the switch points in between."""
     scores = {}
-    for path in egemaps_frames_dir(cfg, dataset).glob("*.pt"):
-        eg = torch.load(path, weights_only=True)
-        hz = to_hz(eg["values"][:-1, eg["names"].index(F0)])
-        scores[path.stem] = min(int(((hz > 0) & (hz < low)).sum()), int((hz > high).sum()))
+    for clip in analysis_clips(cfg, dataset):
+        names, values, *_ = load_egemaps(egemaps_frames_dir(cfg, dataset) / f"{clip.id}.pt")
+        hz = to_hz(values[:, names.index(F0)])
+        scores[clip.id] = min(int(((hz > 0) & (hz < low)).sum()), int((hz > high).sum()))
     return sorted(scores, key=scores.get, reverse=True)[:n]
 
 
@@ -94,17 +94,16 @@ def main(args):
     edges = sorted(e for rs in ranges for r in rs for e in r if hz[0] < e < hz[-1])
     clips = args.clips or pick_clips(cfg, args.dataset, edges[0], edges[-1], args.n)
     hf_cache = cfg["paths"]["hf_cache"]
-    step, seen = conv_layout(AutoConfig.from_pretrained(cfg["models"][args.model]["hf_id"],
+    step, seen = layer_layout(AutoConfig.from_pretrained(cfg["models"][args.model]["hf_id"],
                                                         cache_dir=str(hf_cache) if hf_cache else None))[args.layer]
     encode = sae_transforms(cfg, args.dataset, args.model, [args.layer], args.sparsity)[args.layer]
     paths = {clip.id: clip.path for clip in load_index(args.dataset, cfg)}
     for clip_id in clips:
-        eg = torch.load(egemaps_frames_dir(cfg, args.dataset) / f"{clip_id}.pt", weights_only=True)
-        start, end, values = eg["start"][:-1], eg["end"][:-1], eg["values"][:-1]  # as in load_aligned
+        names, values, start, end, _ = load_egemaps(egemaps_frames_dir(cfg, args.dataset) / f"{clip_id}.pt")
         a = encode(load_frames(cfg, args.dataset, args.model, clip_id)["activations"][args.layer].float())
         units, _ = align(a, frame_centres(len(a), step, seen), start, end)
         signal = load_audio(paths[clip_id], cfg["max_duration_sec"][args.dataset])
-        plot_timeline(signal, ((start + end) / 2).numpy(), to_hz(values[:, eg["names"].index(F0)]).numpy(),
+        plot_timeline(signal, ((start + end) / 2).numpy(), to_hz(values[:, names.index(F0)]).numpy(),
                       units[:, list(UNITS)].numpy(), ranges, [float(curves["means"][:, u].max()) for u in UNITS],
                       hz, clip_id, args.model, folder / f"pitch_timeline_{clip_id}.png")
 

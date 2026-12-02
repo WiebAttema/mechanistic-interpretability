@@ -15,18 +15,18 @@ import torch
 from transformers import AutoConfig
 
 from audiointerp.config import load_config
-from audiointerp.data import DATASETS
-from audiointerp.frame_correlation import F0, conv_layout, load_aligned, sae_transforms
+from audiointerp.data import DATASETS, subset_suffix
+from audiointerp.frame_correlation import F0, layer_layout, load_aligned, sae_transforms
 from audiointerp.plotting import FALLBACK_COLOR, model_color, save, style_axes
 from audiointerp.sae.model import sae_dir
 
 
-def aligned_units(cfg, dataset, model, layer, sparsity, seed=0):
-    """For every clip with per-frame eGeMAPS: SAE units (frames, units), a frame being the mean
+def aligned_units(cfg, dataset, model, layer, sparsity, seed=0, subset=0):
+    """For every clip of the analysis subset: SAE units (frames, units), a frame being the mean
     over an eGeMAPS window as in frame_correlation; the descriptors; and which frames are voiced.
     Also the descriptor names. With sparsity None: the layer's own channels."""
     hf_cache = cfg["paths"]["hf_cache"]
-    layout = conv_layout(AutoConfig.from_pretrained(cfg["models"][model]["hf_id"],
+    layout = layer_layout(AutoConfig.from_pretrained(cfg["models"][model]["hf_id"],
                                                     cache_dir=str(hf_cache) if hf_cache else None))
     transforms = None
     if sparsity is not None:
@@ -34,14 +34,14 @@ def aligned_units(cfg, dataset, model, layer, sparsity, seed=0):
         if not transforms:
             sys.exit(f"No {layer} frame SAE for {model} at sparsity {sparsity}, seed {seed}; "
                      "run audiointerp.sae.train_frames first.")
-    names, units, egemaps, voiced = load_aligned(cfg, dataset, model, {layer: layout[layer]}, transforms)
+    names, units, egemaps, voiced = load_aligned(cfg, dataset, model, {layer: layout[layer]}, transforms, subset)
     return names, units[layer], egemaps, voiced
 
 
-def voiced_units_and_f0(cfg, dataset, model, layer, sparsity, seed=0):
+def voiced_units_and_f0(cfg, dataset, model, layer, sparsity, seed=0, subset=0):
     """SAE units, (voiced frames, units), and F0 in semitones and the clip each frame comes from,
-    both (voiced frames,), of every clip with per-frame eGeMAPS."""
-    names, units, egemaps, voiced = aligned_units(cfg, dataset, model, layer, sparsity, seed)
+    both (voiced frames,), of every clip of the analysis subset."""
+    names, units, egemaps, voiced = aligned_units(cfg, dataset, model, layer, sparsity, seed, subset)
     f0 = names.index(F0)
     return (torch.cat([u[v] for u, v in zip(units, voiced)]),
             torch.cat([e[v, f0] for e, v in zip(egemaps, voiced)]),
@@ -123,7 +123,7 @@ def main(args):
     kind, title, suffix = (("channel", f"{args.layer} channels", "channels") if args.channels
                            else ("unit", f"{args.layer} SAE units", f"s{args.sparsity}{seed}"))
     units, f0, clip = voiced_units_and_f0(cfg, args.dataset, args.model, args.layer,
-                                          None if args.channels else args.sparsity, args.seed)
+                                          None if args.channels else args.sparsity, args.seed, args.subset)
     bin_of, centres = pitch_bins(f0)
     means, rate, ratio, r2 = tuning_curves(units, f0, bin_of)
     share, slope = within_clip(units, expected_activation(units, f0, bin_of, clip), clip)
@@ -137,7 +137,7 @@ def main(args):
         bump = r2[u] / ratio[u] < 0.5 and 0 < peak < len(centres) - 1  # fixed in hypotheses.md before running
         print(f"{u:>7} {ratio[u]:5.2f} {r2[u]:5.2f} {r2[u] / ratio[u]:6.2f} {peak:>8} {rate[:, u].max():7.0%} "
               f"{share[u]:6.2f} {slope[u]:5.2f}  " + ("yes" if bump else ""))
-    out = sae_dir(cfg, args.dataset) / f"tuning_curves_{args.model}_{args.layer}_{suffix}.pt"
+    out = sae_dir(cfg, args.dataset) / f"tuning_curves_{args.model}_{args.layer}_{suffix}{subset_suffix(args.subset)}.pt"
     out.parent.mkdir(parents=True, exist_ok=True)
     torch.save({"means": means, "rate": rate, "centres": centres, "ratio": ratio, "r2": r2,
                 "within_share": share, "within_slope": slope}, out)
@@ -153,5 +153,6 @@ if __name__ == "__main__":
     parser.add_argument("--sparsity", type=int, default=99)
     parser.add_argument("--channels", action="store_true", help="The layer's own channels instead of SAE units, as reference.")
     parser.add_argument("--seed", type=int, default=0, help="Which SAE training seed to load (train_frames --seed).")
+    parser.add_argument("--subset", type=int, default=0, help="Analysis subset of clips (data.analysis_clips).")
     parser.add_argument("--config", help="Config file (default: config.yaml).")
     main(parser.parse_args())

@@ -6,6 +6,12 @@ and the same smoothed like openSMILE's sma3 (version B). Then every channel is c
 with every descriptor, within clips. Descriptors ending in "nz" (pitch, voice quality,
 formants) only exist on voiced frames, so they are correlated on those frames only.
 
+openSMILE computes pitch and the descriptors built on it on 60 ms windows but reports the
+20 ms window that starts at the same moment, so their values are moved 20 ms later to the
+window with the same centre (load_egemaps; checked with alignment.py). The transformer
+layers sit on the cnn's frames and are aligned the same way. --subset picks the clips
+(data.analysis_clips): 0 is the original set, 1 a control on other clips.
+
 Needs per-frame activations with conv layers (extraction.conv_layers: true) and
 per-frame eGeMAPS (egemaps.py --frames). Output: <output_dir>/frame_correlation/.
 
@@ -18,6 +24,7 @@ With --sae, each frame is first described by the units of a frame SAE
 
     python -m audiointerp.frame_correlation --dataset aibo --model wav2vec2-base
     python -m audiointerp.frame_correlation --dataset aibo --model wav2vec2-base --sae 99
+    python -m audiointerp.frame_correlation --dataset aibo --model wav2vec2-base --layers cnn layer_0 layer_6
 """
 import argparse
 
@@ -28,7 +35,7 @@ from transformers import Wav2Vec2Model
 
 from audiointerp.activations import load_frames
 from audiointerp.config import load_config
-from audiointerp.data import DATASETS, SAMPLING_RATE
+from audiointerp.data import DATASETS, SAMPLING_RATE, analysis_clips, subset_suffix
 from audiointerp.egemaps import egemaps_frames_dir
 from audiointerp.plotting import FALLBACK_COLOR, model_color, save, style_axes
 from audiointerp.sae.model import checkpoint_path, encode, load_checkpoint
@@ -36,6 +43,13 @@ from audiointerp.sae.model import checkpoint_path, encode, load_checkpoint
 F0 = "F0semitoneFrom27.5Hz_sma3nz"
 ALPHA_RATIO = "alphaRatio_sma3"
 ACTIVE = 0.1  # a channel whose norm gain is below this hardly reaches the next layer
+# eGeMAPSv02 computes these on 60 ms windows (pitch and the harmonics measured relative to it),
+# the rest on 20 ms. Both windows start at the same moment and openSMILE reports the 20 ms one,
+# so these values belong (60 - 20) / 2 = 20 ms, 2 rows, later than reported. Jitter and shimmer
+# are measured on single pitch periods of the waveform and need no move (alignment.py lag scan).
+WIDE = ("F0semitoneFrom27.5Hz_sma3nz", "HNRdBACF_sma3nz", "logRelF0-H1-H2_sma3nz", "logRelF0-H1-A3_sma3nz",
+        "F1amplitudeLogRelF0_sma3nz", "F2amplitudeLogRelF0_sma3nz", "F3amplitudeLogRelF0_sma3nz")
+WIDE_DELAY = 2
 
 
 def frame_layout(kernels, strides):
@@ -143,10 +157,14 @@ def plot_alpha_ratio(r, names, filters, active, model, path):
     save(fig, path)
 
 
-def conv_layout(config):
-    """{conv layer name: (step, seen)} of a wav2vec2 model config."""
+def layer_layout(config):
+    """{layer name: (step, seen)} of a wav2vec2 model config. The transformer layers keep the
+    cnn's frames (attention lets each frame see the whole clip, but its centre stays), so they
+    get the cnn's entry: only the centres matter for alignment."""
     layers = [f"conv_{i}" for i in range(len(config.conv_kernel) - 1)] + ["cnn"]
-    return dict(zip(layers, frame_layout(config.conv_kernel, config.conv_stride)))
+    layout = dict(zip(layers, frame_layout(config.conv_kernel, config.conv_stride)))
+    layout.update({f"layer_{k}": layout["cnn"] for k in range(config.num_hidden_layers + 1)})
+    return layout
 
 
 def sae_transforms(cfg, dataset, model, layers, sparsity, seed=0):
@@ -160,18 +178,42 @@ def sae_transforms(cfg, dataset, model, layers, sparsity, seed=0):
     return transforms
 
 
-def load_aligned(cfg, dataset, model, layout, transforms=None):
-    """For every clip with per-frame eGeMAPS: per layer, the mean of the conv frames in each
+def move_wide(names, values):
+    """The 60 ms descriptors (WIDE) moved WIDE_DELAY rows later, to the row whose reported
+    window has the same centre as the window they were computed on."""
+    moved = values.clone()
+    wide = [names.index(name) for name in WIDE if name in names]
+    moved[WIDE_DELAY:, wide] = values[:-WIDE_DELAY, wide]
+    moved[:WIDE_DELAY, wide] = 0
+    return moved
+
+
+def load_egemaps(path, correct=True):
+    """One clip's descriptors, (frames, 25), with their names, the start and end of the reported
+    20 ms windows, and which frames are voiced. With correct, the 60 ms descriptors move to
+    their real time (move_wide), and a frame counts as voiced only if it is voiced both before
+    and after the move, so every nz descriptor has a value on it."""
+    eg = torch.load(path, weights_only=True)
+    names, values = eg["names"], eg["values"]
+    voiced = values[:, names.index(F0)] > 0
+    if correct:
+        values = move_wide(names, values)
+        voiced &= values[:, names.index(F0)] > 0
+    # openSMILE's last frame takes whatever audio is left, so it is longer than 20 ms
+    return names, values[:-1], eg["start"][:-1], eg["end"][:-1], voiced[:-1]
+
+
+def load_aligned(cfg, dataset, model, layout, transforms=None, subset=0, correct=True):
+    """For every clip of the analysis subset: per layer, the mean of the frames in each
     eGeMAPS window (version A); the descriptors; and which frames are voiced. transforms
-    ({layer: function}) are applied to a clip's frames first, e.g. encoding with an SAE."""
+    ({layer: function}) are applied to a clip's frames first, e.g. encoding with an SAE.
+    correct: move the 60 ms descriptors to their real time (load_egemaps)."""
     aligned, egemaps, voiced = {layer: [] for layer in layout}, [], []
-    for path in sorted(egemaps_frames_dir(cfg, dataset).glob("*.pt")):
-        eg = torch.load(path, weights_only=True)
-        acts = load_frames(cfg, dataset, model, path.stem)["activations"]
-        # openSMILE's last frame takes whatever audio is left, so it is longer than 20 ms
-        start, end, values = eg["start"][:-1], eg["end"][:-1], eg["values"][:-1]
+    for clip in analysis_clips(cfg, dataset, subset):
+        names, values, start, end, is_voiced = load_egemaps(egemaps_frames_dir(cfg, dataset) / f"{clip.id}.pt", correct)
+        acts = load_frames(cfg, dataset, model, clip.id)["activations"]
         egemaps.append(values)
-        voiced.append(values[:, eg["names"].index(F0)] > 0)
+        voiced.append(is_voiced)
         for layer, (step, seen) in layout.items():
             a = acts[layer].float()
             if transforms and layer in transforms:
@@ -179,7 +221,7 @@ def load_aligned(cfg, dataset, model, layout, transforms=None):
             means, has_frames = align(a, frame_centres(len(a), step, seen), start, end)
             assert has_frames.all(), f"{path.stem}, {layer}: an eGeMAPS window without conv frames"
             aligned[layer].append(means)
-    return eg["names"], aligned, egemaps, voiced
+    return names, aligned, egemaps, voiced
 
 
 def per_descriptor(fn, acts, egemaps, voiced, names):
@@ -201,13 +243,15 @@ def main(args):
     model = Wav2Vec2Model.from_pretrained(cfg["models"][args.model]["hf_id"],
                                           cache_dir=str(hf_cache) if hf_cache else None)
     conv = model.config
-    layout = conv_layout(conv)
-    layers = list(layout)
+    layout = layer_layout(conv)
     # what each conv_0 channel listens to is in its weights
     filters = model.feature_extractor.conv_layers[0].conv.weight.detach()
     # learned gain per channel of each conv block's norm (all 1 without one); about 0 = switched off
     norm_gain = {layer: block.layer_norm.weight.detach() if hasattr(block, "layer_norm") else torch.ones(dim)
-                 for layer, block, dim in zip(layers, model.feature_extractor.conv_layers, conv.conv_dim)}
+                 for layer, block, dim in zip(layout, model.feature_extractor.conv_layers, conv.conv_dim)}
+    norm_gain.update({layer: torch.ones(conv.hidden_size) for layer in layout if layer.startswith("layer_")})
+    layout = {layer: layout[layer] for layer in args.layers or layout}
+    layers = list(layout)
     print("Active channels (norm gain above %.1f): " % ACTIVE
           + ", ".join(f"{layer} {int((gain.abs() > ACTIVE).sum())}" for layer, gain in norm_gain.items()))
     # with --sae: frames described by SAE units instead of channels, where a frame SAE exists
@@ -216,7 +260,7 @@ def main(args):
         layers = list(transforms)
         layout = {layer: layout[layer] for layer in layers}
 
-    names, aligned_a, egemaps, voiced = load_aligned(cfg, args.dataset, args.model, layout, transforms)
+    names, aligned_a, egemaps, voiced = load_aligned(cfg, args.dataset, args.model, layout, transforms, args.subset)
     aligned = {"A": aligned_a, "B": {layer: [smooth3(m) for m in means] for layer, means in aligned_a.items()}}
     print(f"{args.model} on {args.dataset}: {len(egemaps)} clips, {sum(map(len, egemaps))} frames, "
           f"{int(sum(v.sum() for v in voiced))} voiced")
@@ -232,12 +276,13 @@ def main(args):
             f"{layer} {r2[layer][i]:.2f} ({r['A'][layer][:, i].pow(2).max():.2f})" for layer in layers))
 
     suffix = f"_sae{args.sae}" if transforms else ""
-    out = cfg["paths"]["output_dir"] / "frame_correlation" / f"{args.dataset}_{args.model}{suffix}.pt"
+    out = (cfg["paths"]["output_dir"] / "frame_correlation"
+           / f"{args.dataset}_{args.model}{suffix}{subset_suffix(args.subset)}.pt")
     out.parent.mkdir(parents=True, exist_ok=True)
     torch.save({"names": names, "layers": layers, "n_clips": len(egemaps), "r": r, "r2": r2,
                 "conv0_filters": filters, "norm_gain": norm_gain, "sae": args.sae}, out)
     print(f"Saved → {out}")
-    if not transforms:  # units have no filter weights
+    if not transforms and "conv_0" in layers:  # units have no filter weights
         plot_alpha_ratio(r["A"]["conv_0"], names, filters, norm_gain["conv_0"].abs() > ACTIVE, args.model, out.with_name(f"{out.stem}_alpha_ratio.png"))
 
 
@@ -248,5 +293,8 @@ if __name__ == "__main__":
     parser.add_argument("--sae", type=int, metavar="SPARSITY",
                         help="Use the units of the frame SAEs (sae/train_frames.py) with this sparsity "
                              "instead of channels, for the layers that have one.")
+    parser.add_argument("--layers", nargs="+", help="Default: every conv and transformer layer (the transformer "
+                        "layers are aligned on the cnn's frames).")
+    parser.add_argument("--subset", type=int, default=0, help="Analysis subset of clips (data.analysis_clips).")
     parser.add_argument("--config", help="Config file (default: config.yaml).")
     main(parser.parse_args())

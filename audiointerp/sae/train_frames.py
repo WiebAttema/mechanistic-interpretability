@@ -1,9 +1,11 @@
-"""Train TopK SAEs on single frames of the CNN instead of pooled clips: the random frames
-of every clip in frame_sample.pt (extract.py with frame_sample in the config). Frames are
+"""Train TopK SAEs on single frames of one layer instead of pooled clips: the random frames
+of every clip in the layer's frame sample (extract.py with frame_sample in the config). Frames are
 split by the speaker of their clip, like train.py, and every SAE reports its test
-reconstruction error and dead units.
+reconstruction error and dead units. A layer whose checkpoint already exists is skipped
+(delete the checkpoint to train it again), so a longer --layers list only adds the new ones.
 
     python -m audiointerp.sae.train_frames --dataset aibo --model wav2vec2-base --layers cnn conv_0
+    python -m audiointerp.sae.train_frames --dataset aibo --model wav2vec2-base --layers layer_1 layer_6 --max-z 20
 """
 import argparse
 from pathlib import Path
@@ -26,16 +28,20 @@ def split_frames(clip, speakers, dataset):
 def main(args):
     cfg = load_config(args.config)
     device = pick_device()
-    sample = load_frame_sample(cfg, args.dataset, args.model)
     pooled = load_pooled(cfg, args.dataset, args.model)
     k = sparsity_to_k(args.sparsity, args.dict_size)
     for layer in args.layers:
-        X = sample[layer]["frames"].float()
-        split = split_frames(sample[layer]["clip"], pooled["speakers"], args.dataset)
+        path = checkpoint_path(cfg, args.dataset, args.model, f"{layer}_frames", args.sparsity, args.seed)
+        if path.exists():
+            print(f"{args.model} {layer}: {path.name} exists, skipped (delete it to train again)")
+            continue
+        sample = load_frame_sample(cfg, args.dataset, args.model, layer)
+        X = sample["frames"].float()
+        split = split_frames(sample["clip"], pooled["speakers"], args.dataset)
         mu, sd = zscore_stats(X[split["train"]])
         if args.max_z is not None:  # drop frames far outside the normal range, then standardise without them
             normal = ((X - mu) / sd).abs().amax(dim=1) <= args.max_z
-            clips = sample[layer]["clip"][~normal].unique().tolist()
+            clips = sample["clip"][~normal].unique().tolist()
             print(f"{args.model} {layer}: dropped {int((~normal).sum())} frames beyond {args.max_z} sd, from "
                   f"{len(clips)} clips: {', '.join(Path(pooled['file_paths'][c]).stem for c in clips[:20])}")
             split = {name: mask & normal for name, mask in split.items()}
@@ -44,8 +50,7 @@ def main(args):
                               epochs=args.epochs, batch_size=args.batch_size, device=device, seed=args.seed,
                               verbose=True)
         test_mse = reconstruction_mse(sae, X[split["test"]], mu, sd, device)
-        save_checkpoint(checkpoint_path(cfg, args.dataset, args.model, f"{layer}_frames", args.sparsity, args.seed),
-                        sae, mu, sd,
+        save_checkpoint(path, sae, mu, sd,
                         {"dataset": args.dataset, "model": args.model, "layer": layer, "sparsity": args.sparsity,
                          "val_mse": info["val_mse"], "test_mse": test_mse, "seed": args.seed, "max_z": args.max_z})
         print(f"{args.model} {layer}: {int(split['train'].sum())} train frames, k={k} of {args.dict_size} | "
@@ -53,7 +58,7 @@ def main(args):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Train TopK SAEs on single CNN frames.")
+    parser = argparse.ArgumentParser(description="Train TopK SAEs on single frames of any layer.")
     parser.add_argument("--dataset", required=True, choices=DATASETS)
     parser.add_argument("--model", required=True)
     parser.add_argument("--layers", nargs="+", default=["cnn"])
