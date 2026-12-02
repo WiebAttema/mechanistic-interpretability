@@ -43,7 +43,7 @@ def plot_regression(d, model, path):
         style_axes(ax)
     axes[0].set_ylabel("Share of the descriptor explained")
     axes[0].legend(frameon=False, fontsize=8)
-    fig.suptitle(f"{model}: one channel vs all channels, per conv layer")
+    fig.suptitle(f"{model}: one channel vs all channels, per layer")
     save(fig, path)
 
 
