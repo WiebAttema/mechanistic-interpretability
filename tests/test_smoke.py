@@ -12,7 +12,7 @@ MODULES = [
     "audiointerp.sae.disentanglement", "audiointerp.sae.selective_units", "audiointerp.sae.factor_units",
     "audiointerp.frame_correlation", "audiointerp.alignment", "audiointerp.architecture",
     "audiointerp.sae.train_frames", "audiointerp.sae.tuning_curves", "audiointerp.sae.projection", "audiointerp.sae.splice",
-    "audiointerp.utterance_probe",
+    "audiointerp.utterance_probe", "audiointerp.residual_dim", "audiointerp.ablate_dim",
 ]
 
 

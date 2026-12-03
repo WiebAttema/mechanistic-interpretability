@@ -92,7 +92,7 @@ def plot(layers, r2, within, model, path):
     ax.set_xticks(list(x), layers, rotation=45, fontsize=8)
     ax.set_ylim(min(0, min(min(v) for v in r2.values())), 1)
     ax.set_ylabel("held-out R²")
-    ax.legend(frameon=False, fontsize=8, loc="lower left", ncol=2)
+    ax.legend(frameon=False, fontsize=8, loc="upper center", bbox_to_anchor=(0.5, -0.3), ncol=3)
     ax.set_title(f"{model}: utterance-level pitch and loudness per layer (new speakers)", loc="left", fontsize=10)
     style_axes(ax, grid="y")
     save(fig, path)
