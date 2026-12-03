@@ -3,6 +3,8 @@
 #SBATCH --job-name=mi_gpujob
 #SBATCH --partition=students
 #SBATCH --gpus=1
+# chi-gpu9 has an RTX PRO 4000 Blackwell (sm_120); the cu126 torch has no kernels for it
+#SBATCH --exclude=chi-gpu9
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=32G
 #SBATCH --output=logs/%x_%j.out
