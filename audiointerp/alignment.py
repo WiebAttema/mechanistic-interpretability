@@ -13,8 +13,12 @@ measured at every shift, once with openSMILE's reported times (raw) and once wit
 descriptors moved as all analyses now do (corrected). Where the pairing is right, a descriptor
 is predicted best at shift 0.
 
+--figure: one summary figure from the saved lag scan, for explaining the fix: the timeline of
+one eGeMAPS row and the cnn frames, R² against shift, and R² before and after the correction.
+
     python -m audiointerp.alignment --synthetic --dataset aibo --model wav2vec2-base
     python -m audiointerp.alignment --dataset aibo --model wav2vec2-base
+    python -m audiointerp.alignment --figure --dataset aibo --model wav2vec2-base
 """
 import argparse
 
@@ -27,6 +31,7 @@ from transformers import AutoConfig
 from audiointerp.config import load_config
 from audiointerp.data import DATASETS, SAMPLING_RATE, subset_suffix
 from audiointerp.encoders import load_encoder
+from audiointerp.data import SAMPLING_RATE as SR
 from audiointerp.frame_correlation import (F0, WIDE, WIDE_DELAY, frame_centres, heldout_r2, layer_layout,
                                            load_aligned, per_descriptor, sae_transforms)
 from audiointerp.plotting import FALLBACK_COLOR, model_color, save, style_axes
@@ -226,9 +231,98 @@ def plot_lag_scan(names, lags, r2, dataset, model, layer, path):
     save(fig, path)
 
 
+PITCH_COLOR, NOW_COLOR = "#c0392b", "#1f8a5b"
+
+
+def draw_timeline(ax, row, step_ms, seen_ms, cnn_color):
+    """One eGeMAPS row (reported 20 ms window), the 60 ms window its F0 is measured on, the row
+    its F0 is moved to, and the cnn frames, with the frame paired before (red, dashed) and now (green)."""
+    t0, t1 = 10 * row - 25, 10 * row + 75
+    lanes = {f"row {row} (reported)": 4.2, "F0 window": 3.0, f"row {row + 2} (F0 now)": 1.9, "cnn frames": 0.6}
+    box = lambda a, b, y, h, **kw: ax.add_patch(plt.Rectangle((a, y), b - a, h, **kw))
+    box(10 * row, 10 * row + 20, 4.0, 0.45, facecolor=FALLBACK_COLOR, alpha=0.35, edgecolor=FALLBACK_COLOR)
+    box(10 * row, 10 * row + 60, 2.7, 0.8, facecolor="none", edgecolor=PITCH_COLOR, linewidth=1)
+    u = np.linspace(0, 1, 200)
+    ax.plot(10 * row + 60 * u, 2.72 + 0.72 * np.exp(-0.5 * ((u - 0.5) / 0.2) ** 2), color=PITCH_COLOR, linewidth=2)
+    box(10 * row + 20, 10 * row + 40, 1.7, 0.45, facecolor=NOW_COLOR, alpha=0.2, edgecolor=NOW_COLOR, linestyle="--")
+    before, now = row // 2, (row + 2) // 2
+    for t in range(max(0, int(t0 // step_ms)), int(t1 // step_ms) + 1):
+        a, y = t * step_ms, (0.1 if t % 2 == 0 else 0.75)
+        style = (dict(edgecolor=PITCH_COLOR, linestyle="--", linewidth=2) if t == before else
+                 dict(edgecolor=NOW_COLOR, linewidth=2.5) if t == now else dict(edgecolor=cnn_color, linewidth=1))
+        box(a, a + seen_ms, y, 0.5, facecolor=cnn_color, alpha=0.18 if t not in (before, now) else 0.3, **style)
+        ax.plot(a + seen_ms / 2, y + 0.25, "o", color=cnn_color, markersize=3)
+        label = {before: f"frame {t}: paired before", now: f"frame {t}: paired now"}.get(t, f"frame {t}")
+        ax.text(max(a, t0) + 1, y + 0.56 if t % 2 else y - 0.02, label, fontsize=7, va="bottom" if t % 2 else "top",
+                color=PITCH_COLOR if t == before else NOW_COLOR if t == now else "black")
+    centre = 10 * row + 30
+    ax.axvline(centre, color=PITCH_COLOR, linestyle=":", linewidth=1.2)
+    ax.text(centre + 1, 4.75, f"middle of the F0 window, {centre} ms", fontsize=8, color=PITCH_COLOR)
+    ax.set_yticks(list(lanes.values()), list(lanes))
+    ax.set_xlim(t0, t1)
+    ax.set_ylim(-0.2, 5.0)
+    ax.set_xlabel("time (ms)")
+    for side in ("top", "right", "left"):
+        ax.spines[side].set_visible(False)
+    ax.tick_params(axis="y", length=0)
+
+
+def main_figure(args, cfg):
+    hf_cache = cfg["paths"]["hf_cache"]
+    step, seen = layer_layout(AutoConfig.from_pretrained(cfg["models"][args.model]["hf_id"],
+                                                         cache_dir=str(hf_cache) if hf_cache else None))["cnn"]
+    scan = torch.load(cfg["paths"]["output_dir"] / "alignment" / f"lag_scan_{args.dataset}_{args.model}_cnn.pt",
+                      weights_only=False)
+    names, lags, r2 = scan["names"], scan["lags_ms"], scan["r2"]
+    zero = lags.index(0)
+    fig = plt.figure(figsize=(11, 7.5))
+    grid = fig.add_gridspec(2, 2, height_ratios=[1.1, 1], hspace=0.45, wspace=0.28)
+    ax = fig.add_subplot(grid[0, :])
+    draw_timeline(ax, 10, 1000 * step / SR, 1000 * seen / SR, model_color(args.model))
+    ax.set_title("a  How eGeMAPS row 10 is paired with the cnn frames", loc="left", fontsize=10)
+
+    ax = fig.add_subplot(grid[1, 0])
+    i = names.index(F0)
+    ax.plot(lags, r2["raw"][:, i], color=PITCH_COLOR, linestyle="--", marker="o", markersize=3, label="F0, before")
+    ax.plot(lags, r2["corrected"][:, i], color=PITCH_COLOR, marker="o", markersize=3, label="F0, after the fix")
+    ax.plot(lags, r2["corrected"][:, names.index(LOUDNESS)], color=FALLBACK_COLOR, marker="o", markersize=3,
+            label="loudness (20 ms window, not moved)")
+    ax.axvline(0, color="black", linewidth=0.6, linestyle=":")
+    ax.set_xlabel("shift of the descriptor against the cnn frames (ms)")
+    ax.set_ylabel("held-out R² from all cnn channels")
+    ax.set_ylim(0, 1)
+    ax.legend(frameon=False, fontsize=7.5, loc="lower center")
+    ax.set_title("b  Where each descriptor is predicted best", loc="left", fontsize=10)
+    style_axes(ax, grid="both")
+
+    ax = fig.add_subplot(grid[1, 1])
+    shown = [(F0, "F0"), ("HNRdBACF_sma3nz", "HNR"), ("logRelF0-H1-A3_sma3nz", "H1-A3"),
+             ("F2amplitudeLogRelF0_sma3nz", "F2 ampl."), (LOUDNESS, "loudness")]
+    x = np.arange(len(shown))
+    before = [float(r2["raw"][zero, names.index(n)]) for n, _ in shown]
+    after = [float(r2["corrected"][zero, names.index(n)]) for n, _ in shown]
+    ax.bar(x - 0.2, before, 0.4, color=FALLBACK_COLOR, label="before")
+    ax.bar(x + 0.2, after, 0.4, color=[PITCH_COLOR if n in WIDE else FALLBACK_COLOR for n, _ in shown],
+           label="after the fix")
+    for k, (b, a) in enumerate(zip(before, after)):
+        ax.text(k + 0.2, a + 0.02, f"{a:.2f}", ha="center", fontsize=7.5)
+        ax.text(k - 0.2, b + 0.02, f"{b:.2f}", ha="center", fontsize=7.5, color=FALLBACK_COLOR)
+    ax.set_xticks(x, [label for _, label in shown], fontsize=8.5)
+    ax.set_ylim(0, 1.08)
+    ax.set_ylabel("held-out R² at shift 0")
+    ax.legend(frameon=False, fontsize=7.5, loc="upper left")
+    ax.set_title("c  R² before and after (red: moved 60 ms descriptors)", loc="left", fontsize=10)
+    style_axes(ax, grid="y")
+    fig.suptitle(f"{args.model} on {args.dataset}: pitch descriptors were paired 20 ms too early", x=0.02,
+                 ha="left", fontsize=11)
+    save(fig, cfg["paths"]["output_dir"] / "alignment" / f"alignment_fix_{args.dataset}_{args.model}.png")
+
+
 def main(args):
     cfg = load_config(args.config)
-    if args.synthetic:
+    if args.figure:
+        main_figure(args, cfg)
+    elif args.synthetic:
         main_synthetic(args, cfg)
     else:
         main_lag_scan(args, cfg)
@@ -240,6 +334,7 @@ if __name__ == "__main__":
                         help="Real clips for the lag scan; with --synthetic, whose SAE and tuning curves to use.")
     parser.add_argument("--model", required=True)
     parser.add_argument("--synthetic", action="store_true", help="Run on two synthetic vowels instead.")
+    parser.add_argument("--figure", action="store_true", help="Summary figure from the saved lag scan.")
     parser.add_argument("--layer", default="cnn", help="Lag scan: whose channels predict the descriptors.")
     parser.add_argument("--max-lag", type=int, default=4, help="Lag scan: largest shift in eGeMAPS rows (10 ms).")
     parser.add_argument("--subset", type=int, default=0, help="Lag scan: analysis subset of clips.")

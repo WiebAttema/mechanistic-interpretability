@@ -165,7 +165,7 @@ def subspace_runs(cfg, args, layers, at, mean, step, seen):
                                fit_clips, step, seen, TARGETS[args.subspace])
     bases, controls, info = {}, [{} for _ in range(args.controls)], {}
     for layer in xs:
-        bases[layer], r2s = readout_subspace(xs[layer], ys)
+        bases[layer], r2s = readout_subspace(xs[layer], ys, max_directions=args.max_directions)
         k = bases[layer].shape[1]
         for c in range(args.controls):
             controls[c][layer] = random_subspace(bases[layer].shape[0], k, seed=c)
@@ -255,6 +255,8 @@ def main(args):
             print(f"{run:>14}  test UAR " + " ".join(f"{layer} {v:.3f}" for layer, v in results[run]["uar"].items()))
 
     what = f"{args.subspace}_subspace" if args.subspace else f"dim{args.dim}"
+    if args.subspace and args.max_directions != 100:  # keep the full-size result's name
+        what += f"_max{args.max_directions}"
     out = (cfg["paths"]["output_dir"] / "residual"
            / f"ablate_{args.dataset}_{args.model}_{what}_at_{args.at}{subset_suffix(args.subset)}.pt")
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -299,6 +301,8 @@ if __name__ == "__main__":
     parser.add_argument("--dim", type=int, default=241)
     parser.add_argument("--subspace", choices=TARGETS,
                         help="Replace everything a linear probe reads this descriptor from, instead of one dimension.")
+    parser.add_argument("--max-directions", type=int, default=100,
+                        help="--subspace: remove at most this many directions, e.g. 31 to match the pitch subspace's size.")
     parser.add_argument("--at", default="layer_0", help="layer_k, or all (after every layer).")
     parser.add_argument("--controls", type=int, default=5, help="How many control dimensions or random subspaces.")
     parser.add_argument("--emotion", action="store_true", help="Also test emotion probes on the test speakers (slow).")
