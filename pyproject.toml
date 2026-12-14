@@ -20,6 +20,7 @@ dependencies = [
     "audiofile",
     "audb",
     "opensmile",
+    "praat-parselmouth",
 ]
 
 [project.optional-dependencies]

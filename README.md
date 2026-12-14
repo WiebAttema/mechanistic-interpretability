@@ -36,6 +36,30 @@ SAE code (adapted from LAM4SER) is in audiointerp/sae/.
 
 Tests: `python -m pytest tests/`
 
+## Experiments: do emotion models read voice pitch as arousal?
+
+experiments/ looks inside two emotion models trained on MSP-Podcast (audeering's wav2vec2-large and the
+Odyssey 2024 baseline, a WavLM-large), at the input of their transformer (layer_0). In the order they
+build on each other:
+
+| script | question |
+| --- | --- |
+| emotion_consumer | Where is pitch at layer_0 (the pitch subspace), and does arousal change when it is removed or scaled? |
+| pitch_resynthesis | Does arousal follow real pitch changes of the audio (Praat: melody scaled, level shifted)? |
+| pitch_patching | Does a real pitch change reach arousal through the pitch subspace (swap test)? |
+| pitch_sweep | Do four emotion models read voice pitch as arousal, on AIBO, EMoDB and CREMA-D? |
+| pitch_knob | Does one fixed move inside the pitch subspace do what a pitch shift of the audio does? |
+| voice_bias | Do the models give higher voices, and women, more arousal than listeners hear (CREMA-D)? |
+| pitch_fix | Does the knob, fitted on another dataset, remove that bias inside the model? |
+
+```bash
+python -m experiments.emotion_consumer --dataset aibo
+python -m experiments.pitch_patching --dataset aibo
+python -m experiments.make_figures   # every figure, into experiments/figures/
+```
+
+Each script's docstring says what it needs and how it runs; results go to <output_dir>/experiments/.
+
 ## Next
 
 - extract all models on AIBO

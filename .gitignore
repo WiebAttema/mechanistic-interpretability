@@ -43,3 +43,6 @@ notes/
 uv.lock
 
 report
+
+# Figures drawn by experiments/make_figures.py
+experiments/figures/

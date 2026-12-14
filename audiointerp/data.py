@@ -1,4 +1,4 @@
-"""FAU AIBO and EMoDB: clip index, audio loading and speaker-independent splits."""
+"""FAU AIBO, EMoDB and CREMA-D: clip index, audio loading and speaker-independent splits."""
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -6,7 +6,7 @@ import audiofile
 import numpy as np
 
 SAMPLING_RATE = 16000
-DATASETS = ("aibo", "emodb")
+DATASETS = ("aibo", "emodb", "cremad")
 
 # IS2009 Emotion Challenge 5-class codes.
 AIBO_LABELS = {"A": "anger", "E": "emphatic", "N": "neutral", "P": "positive", "R": "rest"}
@@ -37,6 +37,8 @@ def load_index(dataset, cfg):
         return _aibo_index(cfg["paths"]["aibo"])
     if dataset == "emodb":
         return _emodb_index(cfg["paths"]["emodb"])
+    if dataset == "cremad":
+        return _cremad_index(cfg["paths"].get("cremad"))
     raise ValueError(f"Unknown dataset {dataset!r}; options: {DATASETS}")
 
 
@@ -64,6 +66,22 @@ def _emodb_index(cache_root):
                    format="wav", cache_root=str(cache_root) if cache_root else None, verbose=False)
     emotions = db["emotion"].get()["emotion"]
     return [Clip(path, emotion, Path(path).name[:2]) for path, emotion in emotions.items()]
+
+
+def _cremad_index(cache_root):
+    """CREMA-D: 91 actors, each clip labelled with the emotion the actor was asked to present
+    (no speaker split defined, so use it with frames.split: all). Clips with audio issues are left out."""
+    import audb  # deferred: slow to import
+
+    db = audb.load("crema-d", version="1.3.0", sampling_rate=SAMPLING_RATE, mixdown=True,
+                   format="wav", cache_root=str(cache_root) if cache_root else None, verbose=False)
+    files = db["files"].get()
+    clips = []
+    for split in ("train", "dev", "test"):
+        for path, emotion in db[f"emotion.categories.desired.{split}"].get()["emotion"].items():
+            if not files.loc[path, "corrupted"]:
+                clips.append(Clip(path, emotion, str(files.loc[path, "speaker"])))
+    return clips
 
 
 def label_names(clips):
