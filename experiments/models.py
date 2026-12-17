@@ -1,10 +1,17 @@
-"""The two emotion models trained on MSP-Podcast for arousal, dominance and valence, opened up at layer_0.
+"""Emotion models trained on MSP-Podcast, opened up at layer_0.
+
+The two public ones predict arousal, dominance and valence together. The MSP-Podcast 2.0 ones (FINE_TUNED)
+are wav2vec2-large-robust fine-tuned for arousal alone or valence alone, 3 seeds each, on Release 2.0's
+Train partition (by Ali Ozan Memetoglu; README.md in SER_MODELS). Their weights are for use within the
+chair only: they stay on the NAS and never go into this repository.
 
 Each is split into an encoder with the interface of audiointerp.encoders (cnn, layer_0 ... layer_N) and
 its own head: head(acts) gives the model's outputs, named in head.outputs. layer_0 is the output of
 the dropout after the positional convolution, in wav2vec2 and WavLM alike, so an edit of layer_0
-works the same in both (editable).
+works the same in all of them (editable).
 """
+from pathlib import Path
+
 import torch
 from huggingface_hub import hf_hub_download
 from safetensors import safe_open
@@ -12,21 +19,26 @@ from transformers import AutoModelForAudioClassification
 
 from audiointerp.encoders import _Encoder, load_encoder
 
+SER_MODELS = Path("/nas/student/WiebAttema/ser_models")
+# name -> folder in SER_MODELS, e.g. w2v2-arousal-s1 -> w2v2_aro_lr3e-05_s1
+FINE_TUNED = {f"w2v2-{rating}-s{seed}": f"w2v2_{rating[:3]}_lr3e-05_s{seed}"
+              for rating in ("arousal", "valence") for seed in (1, 2, 3)}
 MODELS = {"wav2vec2-large-emotion": "audeering/wav2vec2-large-robust-12-ft-emotion-msp-dim",  # 12 layers
-          "wavlm-large-odyssey": "3loi/SER-Odyssey-Baseline-WavLM-Multi-Attributes"}  # 24 layers
+          "wavlm-large-odyssey": "3loi/SER-Odyssey-Baseline-WavLM-Multi-Attributes",  # 24 layers
+          **{name: "facebook/wav2vec2-large-robust" for name in FINE_TUNED}}  # 24 layers, weights from SER_MODELS
 MODEL = "wav2vec2-large-emotion"  # the default
 
 
 class Head(torch.nn.Module):
     """audeering's regression head on the mean of the last layer's frames; dropout is left out
-    (inference only)."""
-    outputs = ("arousal", "dominance", "valence")
+    (inference only). The MSP-Podcast 2.0 models have the same head with one output."""
 
-    def __init__(self, hidden, layers):
+    def __init__(self, hidden, layers, outputs=("arousal", "dominance", "valence")):
         super().__init__()
+        self.outputs = outputs
         self.last = f"layer_{layers}"
         self.dense = torch.nn.Linear(hidden, hidden)
-        self.out_proj = torch.nn.Linear(hidden, len(self.outputs))
+        self.out_proj = torch.nn.Linear(hidden, len(outputs))
 
     def forward(self, acts):
         return self.out_proj(torch.tanh(self.dense(acts[self.last].mean(dim=0))))
@@ -76,6 +88,13 @@ def load_model(name, device, cache_dir):
         return OdysseyEncoder(model, device), OdysseyHead(model).eval()
     encoder = load_encoder({"hf_id": MODELS[name], "family": "wav2vec2"}, device, cache_dir=cache_dir)
     config = encoder.model.config
+    if name in FINE_TUNED:  # one file: the encoder's weights (enc.*) and the head's (head.*)
+        state = torch.load(SER_MODELS / FINE_TUNED[name] / "epoch5.pt", map_location="cpu", weights_only=True)
+        part = lambda prefix: {key.removeprefix(prefix): v for key, v in state.items() if key.startswith(prefix)}
+        encoder.model.load_state_dict(part("enc."))
+        head = Head(config.hidden_size, config.num_hidden_layers, outputs=(name.split("-")[1],))
+        head.load_state_dict(part("head."))
+        return encoder, head.eval()
     with safe_open(hf_hub_download(MODELS[name], "model.safetensors", cache_dir=cache_dir), "pt") as f:
         state = {key.removeprefix("classifier."): f.get_tensor(key) for key in f.keys() if key.startswith("classifier.")}
     head = Head(config.hidden_size, config.num_hidden_layers)
