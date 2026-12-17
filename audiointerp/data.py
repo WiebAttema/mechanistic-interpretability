@@ -1,5 +1,6 @@
 """FAU AIBO, EMoDB, CREMA-D and MSP-Podcast: clip index, audio loading and speaker-independent splits."""
 from dataclasses import dataclass
+from math import gcd
 from pathlib import Path
 
 import audiofile
@@ -127,12 +128,17 @@ def label_names(clips):
 
 
 def load_audio(path, max_duration_sec=None):
-    """Mono 16 kHz float32 signal, truncated to max_duration_sec."""
+    """Mono 16 kHz float32 signal, truncated to max_duration_sec. Other sampling rates are resampled
+    (about 0.2% of MSP-Podcast is at 44.1 kHz)."""
     signal, sr = audiofile.read(path, always_2d=False)
-    if sr != SAMPLING_RATE or signal.ndim != 1:
-        raise ValueError(f"{path}: expected mono {SAMPLING_RATE} Hz audio, got shape {signal.shape} at {sr} Hz")
+    if signal.ndim != 1:
+        raise ValueError(f"{path}: expected mono audio, got shape {signal.shape}")
     if max_duration_sec is not None:
-        signal = signal[: int(max_duration_sec * SAMPLING_RATE)]
+        signal = signal[: int(max_duration_sec * sr)]
+    if sr != SAMPLING_RATE:
+        from scipy.signal import resample_poly  # deferred: only needed for the few files at another rate
+        g = gcd(sr, SAMPLING_RATE)
+        signal = resample_poly(signal, SAMPLING_RATE // g, sr // g)
     return signal.astype(np.float32)
 
 
