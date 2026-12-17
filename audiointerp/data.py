@@ -1,5 +1,8 @@
 """FAU AIBO, EMoDB, CREMA-D and MSP-Podcast: clip index, audio loading and speaker-independent splits."""
+import hashlib
+from collections import defaultdict
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 
 import audiofile
@@ -94,9 +97,25 @@ def _cremad_index(cache_root):
     return clips
 
 
+def identical_files(folder, names):
+    """The names among names whose file is byte-identical to another one's (only same-size files are read)."""
+    by_size = defaultdict(list)
+    for name in names:
+        by_size[(Path(folder) / name).stat().st_size].append(name)
+    by_content = defaultdict(list)
+    for group in by_size.values():
+        if len(group) > 1:
+            for name in group:
+                by_content[hashlib.md5((Path(folder) / name).read_bytes()).hexdigest()].append(name)
+    return {name for group in by_content.values() if len(group) > 1 for name in group}
+
+
+@cache  # finding the copies reads the audio folder, so once per run
 def msp_labels(root):
     """MSP-Podcast's consensus labels of the MSP_TEST clips no MSP-Podcast model was trained on, indexed by
-    file name: EmoClass, EmoAct (the listeners' mean arousal, 1 to 7), EmoVal, EmoDom, SpkrID, Gender."""
+    file name: EmoClass, EmoAct (the listeners' mean arousal, 1 to 7), EmoVal, EmoDom, SpkrID, Gender.
+    Clips whose audio is in the release twice (whole episodes under two podcast numbers, each copy with
+    its own labels) are left out, every copy."""
     import pandas as pd
 
     if root is None:
@@ -109,7 +128,8 @@ def msp_labels(root):
             partition, _, name = line.partition(";")
             if not partition.strip().startswith("Test"):
                 seen.add(name.strip())
-    return labels[labels["Split_Set"].isin(MSP_TEST) & ~labels.index.isin(seen)]
+    labels = labels[labels["Split_Set"].isin(MSP_TEST) & ~labels.index.isin(seen)]
+    return labels[~labels.index.isin(identical_files(Path(root) / "Audios", labels.index))]
 
 
 def _msppodcast_index(root):
