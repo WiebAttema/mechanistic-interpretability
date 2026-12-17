@@ -4,6 +4,7 @@
 paths:
   aibo: data/aibo        # FAU AIBO root, containing wav/ and labels/IS2009EmotionChallenge/
   emodb: null            # audb cache root for EMoDB; null = audb default (~/audb)
+  msppodcast: null       # MSP-Podcast root, containing Audios/ and Labels/
   hf_cache: null         # Hugging Face model cache; null = HF default (~/.cache/huggingface)
   cache_dir: cache       # extracted activations and eGeMAPS features
   output_dir: outputs    # probe results, SAE checkpoints, figures
@@ -12,6 +13,7 @@ paths:
 max_duration_sec:
   aibo: 5.0
   emodb: 8.0
+  msppodcast: 11.0
 
 # family picks the adapter in audiointerp/encoders.py: wav2vec2 or whisper.
 models:

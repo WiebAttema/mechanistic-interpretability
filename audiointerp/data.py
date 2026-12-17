@@ -1,4 +1,4 @@
-"""FAU AIBO, EMoDB and CREMA-D: clip index, audio loading and speaker-independent splits."""
+"""FAU AIBO, EMoDB, CREMA-D and MSP-Podcast: clip index, audio loading and speaker-independent splits."""
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -6,10 +6,18 @@ import audiofile
 import numpy as np
 
 SAMPLING_RATE = 16000
-DATASETS = ("aibo", "emodb", "cremad")
+DATASETS = ("aibo", "emodb", "cremad", "msppodcast")
 
 # IS2009 Emotion Challenge 5-class codes.
 AIBO_LABELS = {"A": "anger", "E": "emphatic", "N": "neutral", "P": "positive", "R": "rest"}
+
+# MSP-Podcast consensus classes.
+MSP_EMOTIONS = {"A": "anger", "C": "contempt", "D": "disgust", "F": "fear", "H": "happiness", "N": "neutral",
+                "O": "other", "S": "sadness", "U": "surprise", "X": "no agreement"}
+# The MSP-Podcast partitions used, minus every clip that was outside a test set in a release an
+# MSP-Podcast model was trained on (audeering: v1.7, Odyssey: v1.11): clips neither model has seen.
+MSP_TEST = ("Test1",)
+MSP_TRAINED_ON = ("v1.7", "v1.11")
 
 # AIBO follows the INTERSPEECH 2009 protocol: Ohm school for training with two speakers
 # held out for validation, Mont school for test. EMoDB speakers are the first two
@@ -39,6 +47,8 @@ def load_index(dataset, cfg):
         return _emodb_index(cfg["paths"]["emodb"])
     if dataset == "cremad":
         return _cremad_index(cfg["paths"].get("cremad"))
+    if dataset == "msppodcast":
+        return _msppodcast_index(cfg["paths"].get("msppodcast"))
     raise ValueError(f"Unknown dataset {dataset!r}; options: {DATASETS}")
 
 
@@ -82,6 +92,31 @@ def _cremad_index(cache_root):
             if not files.loc[path, "corrupted"]:
                 clips.append(Clip(path, emotion, str(files.loc[path, "speaker"])))
     return clips
+
+
+def msp_labels(root):
+    """MSP-Podcast's consensus labels of the MSP_TEST clips no MSP-Podcast model was trained on, indexed by
+    file name: EmoClass, EmoAct (the listeners' mean arousal, 1 to 7), EmoVal, EmoDom, SpkrID, Gender."""
+    import pandas as pd
+
+    if root is None:
+        raise FileNotFoundError("set paths.msppodcast in the config")
+    labels = pd.read_csv(Path(root) / "Labels" / "labels_consensus.csv", index_col="FileName", dtype={"SpkrID": str})
+    seen = set()  # lines are "<partition>; <file name>"
+    for version in MSP_TRAINED_ON:
+        partitions = Path(root) / "Previous_releases_information" / "previous_releases_info" / version / "Partitions.txt"
+        for line in partitions.read_text().splitlines():
+            partition, _, name = line.partition(";")
+            if not partition.strip().startswith("Test"):
+                seen.add(name.strip())
+    return labels[labels["Split_Set"].isin(MSP_TEST) & ~labels.index.isin(seen)]
+
+
+def _msppodcast_index(root):
+    """MSP-Podcast: the clips of MSP_TEST with their consensus class (no speaker split defined here, so use
+    it with frames.split: all)."""
+    return [Clip(str(Path(root) / "Audios" / name), MSP_EMOTIONS[row.EmoClass], row.SpkrID)
+            for name, row in msp_labels(root).iterrows()]
 
 
 def label_names(clips):

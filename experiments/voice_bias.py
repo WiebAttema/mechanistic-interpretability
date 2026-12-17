@@ -1,15 +1,16 @@
 """Do emotion models give speakers with higher natural voices more arousal than human listeners do,
 and is it the pitch?
 
-Every CREMA-D clip (91 actors, the same 12 sentences in 6 emotions) runs through the models of
-pitch_sweep. Per clip, with each emotion's mean removed:
+Every clip of CREMA-D (91 actors, the same 12 sentences in 6 acted emotions) or of MSP-Podcast's
+MSP_TEST partitions (podcast speakers, at most --per-actor clips each) runs through the models of
+pitch_sweep. Per clip, with each emotion's mean removed (the acted one; MSP-Podcast: the consensus class):
 - the model's arousal-like output, in sd over clips;
-- the human one: the share of the voice-only listeners (about 9 per clip) who heard anger, fear or
-  happiness, in sd over clips.
-Per actor: the means of both, and the natural voice pitch, the mean F0 (Praat) of the actor's
-neutral clips minus the mean of the actors of the same sex. With each actor one point, the model's
-arousal is regressed on the human share, the sex and the voice pitch: what the model gives men, or
-higher voices, beyond what listeners hear. The human share regressed on sex and voice pitch shows
+- the human one, in sd over clips: CREMA-D, the share of the voice-only listeners (about 9 per clip)
+  who heard anger, fear or happiness; MSP-Podcast, the listeners' mean arousal rating.
+Per speaker ("actor"): the means of both, and the natural voice pitch, the mean F0 (Praat) of the
+speaker's neutral clips minus the mean of the speakers of the same sex. With each actor one point, the model's
+arousal is regressed on the human one, the sex and the voice pitch: what the model gives men, or
+higher voices, beyond what listeners hear. The human one regressed on sex and voice pitch shows
 what listeners do.
 
 Is it the pitch? Each clip also runs in VERSIONS resynthesised by Praat, with the whole F0 contour of
@@ -19,6 +20,7 @@ pitch of the actor's sex (no voice pitch differences left within a sex), or to t
 leftover once the pitch is the same is not the pitch.
 
     python -m experiments.voice_bias --config config.emodb.yaml
+    python -m experiments.voice_bias --config config.emodb.yaml --dataset msppodcast --per-actor 30
 """
 import argparse
 from pathlib import Path
@@ -28,7 +30,7 @@ import pandas as pd
 import torch
 
 from audiointerp.config import load_config
-from audiointerp.data import load_audio, load_index
+from audiointerp.data import load_audio, load_index, msp_labels
 from audiointerp.utils import pick_device
 from experiments.pitch_sweep import SWEEP, load_predictor
 from experiments.praat import mean_f0, resynthesise
@@ -47,6 +49,15 @@ def crema_metadata(cache_root):
     share.index = [Path(path).stem for path in share.index]
     sex = {str(actor): info["sex"] for actor, info in db.schemes["speaker"].labels.items()}
     return share, sex
+
+
+def msp_metadata(root):
+    """Per clip id: the listeners' mean arousal rating; per speaker: sex (speakers of unknown sex left out)."""
+    labels = msp_labels(root)
+    labels = labels[(labels["SpkrID"] != "Unknown") & labels["Gender"].isin(["Male", "Female"])]
+    arousal = labels["EmoAct"].astype(float)
+    arousal.index = [Path(name).stem for name in arousal.index]
+    return arousal, labels.groupby("SpkrID")["Gender"].first().str.lower().to_dict()
 
 
 def regress(y, X):
@@ -74,16 +85,25 @@ def paired_change(df, after, before, male, pitch):
     return regress(per_actor["change"].to_numpy(), per_actor[["male", "pitch"]].to_numpy())
 
 
-def actor_table(cfg, n_actors=None):
-    """The CREMA-D clips of the first n_actors actors; per clip: actor, emotion, listeners' share, F0,
-    sex; per actor: sex, natural voice pitch (st), the same within sex, and the shifts of VERSIONS."""
-    clips = load_index("cremad", cfg)
+def actor_table(cfg, dataset="cremad", n_actors=None, per_actor=None):
+    """The clips of the first n_actors speakers of known sex, at most per_actor of each (a fixed random
+    choice); per clip: actor, emotion, the listeners' arousal, F0, sex; per actor: sex, natural voice pitch
+    (st), the same within sex, and the shifts of VERSIONS."""
+    if dataset == "cremad":
+        human, sex = crema_metadata(cfg["paths"].get("cremad"))
+    else:
+        human, sex = msp_metadata(cfg["paths"]["msppodcast"])
+    clips = [clip for clip in load_index(dataset, cfg) if clip.speaker in sex]
     actors = sorted({clip.speaker for clip in clips})[:n_actors]
     clips = [clip for clip in clips if clip.speaker in actors]
-    share, sex = crema_metadata(cfg["paths"].get("cremad"))
+    if per_actor:
+        rng, chosen = np.random.default_rng(0), set()
+        for actor in actors:
+            chosen.update(rng.permutation([i for i, clip in enumerate(clips) if clip.speaker == actor])[:per_actor].tolist())
+        clips = [clip for i, clip in enumerate(clips) if i in chosen]
 
     df = pd.DataFrame({"actor": [clip.speaker for clip in clips], "emotion": [clip.label for clip in clips],
-                       "human": share.loc[[clip.id for clip in clips]].to_numpy(),
+                       "human": human.loc[[clip.id for clip in clips]].to_numpy(),
                        "f0": [mean_f0(load_audio(clip.path)) for clip in clips]})
     df["male"] = (df["actor"].map(sex) == "male").astype(float)
     male = df.groupby("actor")["male"].first()
@@ -99,7 +119,7 @@ def main(args):
     device = pick_device()
     hf_cache = cfg["paths"]["hf_cache"]
     cache = str(hf_cache) if hf_cache else None
-    clips, df, male, voice, pitch, shifts = actor_table(cfg, args.actors)
+    clips, df, male, voice, pitch, shifts = actor_table(cfg, args.dataset, args.actors, args.per_actor)
     print(f"{len(clips)} clips, {len(voice)} actors ({int(male.sum())} male); voice pitch (neutral clips) sd within "
           f"sex {voice.groupby(male).std().round(2).to_dict()} st (0 = female); men's are "
           f"{voice[male == 1].mean() - voice[male == 0].mean():+.1f} st from women's; shifts up to "
@@ -122,9 +142,11 @@ def main(args):
     outputs = {v: {name: torch.stack(o).numpy() for name, o in out.items()} for v, out in outputs.items()}
     df = df.iloc[kept].reset_index(drop=True)
 
+    print(f"\n{len(df)} clips kept. Correlation with the listeners per clip (original audio): " + ", ".join(
+        f"{name} {np.corrcoef(df['human'], outputs['original'][name][:, 0])[0, 1]:.2f}" for name in predictors))
     listeners = per_actor_means(df, ["human"]).join(male).join(pitch)
     b, h = regress(listeners["human"].to_numpy(), listeners[["male", "pitch"]].to_numpy())
-    print(f"\n{len(df)} clips kept. Listeners, per actor (± 95%): men {b[0]:+.2f} ± {h[0]:.2f} sd, "
+    print(f"Listeners, per actor (± 95%): men {b[0]:+.2f} ± {h[0]:.2f} sd, "
           f"{b[1]:+.3f} ± {h[1]:.3f} sd per st of voice")
     fits = {}
     for v in VERSIONS:
@@ -139,7 +161,7 @@ def main(args):
             fits[v, name] = (b, h)
             print(f"{name:>26}{f'{b[1]:+.2f} ± {h[1]:.2f}':>16}{f'{b[2]:+.3f} ± {h[2]:.3f}':>18}{f'{b[0]:+.2f} ± {h[0]:.2f}':>18}")
 
-    out = cfg["paths"]["output_dir"] / "experiments" / "voice_bias_cremad.pt"
+    out = cfg["paths"]["output_dir"] / "experiments" / f"voice_bias_{args.dataset}.pt"
     out.parent.mkdir(parents=True, exist_ok=True)
     torch.save({"clips": df, "outputs": outputs, "measured": measured, "voice": voice, "male": male,
                 "shifts": shifts, "fits": fits}, out)
@@ -148,7 +170,9 @@ def main(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Do emotion models favour higher voices, and is it the pitch?")
+    parser.add_argument("--dataset", default="cremad", choices=("cremad", "msppodcast"))
     parser.add_argument("--models", nargs="+", default=list(SWEEP), choices=SWEEP, help="Default: all of SWEEP.")
     parser.add_argument("--actors", type=int, help="Only the first this many actors (for a quick test).")
+    parser.add_argument("--per-actor", type=int, help="At most this many clips per actor (a fixed random choice).")
     parser.add_argument("--config", help="Config file (default: config.yaml).")
     main(parser.parse_args())

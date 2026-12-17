@@ -2,15 +2,16 @@
 
 voice_bias found that giving every CREMA-D actor the same voice pitch in the audio (Praat) changes
 what the model gives men and higher voices. Here the audio stays as recorded and the knob of
-pitch_knob, fitted on another dataset (never on CREMA-D), moves each actor's pitch inside the model
-instead: every clip of an actor gets the actor's shift (voice_bias's 'same pitch within sex' or
+pitch_knob, fitted on another dataset, moves each actor's (--dataset: CREMA-D or MSP-Podcast speaker's)
+pitch inside the model instead: every clip of an actor gets the actor's shift (voice_bias's 'same pitch within sex' or
 'same pitch for all', in semitones) times the knob added to its voiced layer_0 frames. For each knob
 and target: the same actor-level regression on listeners, sex and voice pitch as voice_bias, and the
 paired change from the original audio, next to the paired change the audio shift gave (from
-voice_bias_cremad.pt). --model picks the model; its knobs come from its own pitch_knob runs.
+voice_bias_<dataset>.pt). --model picks the model; its knobs come from its own pitch_knob runs.
 
     python -m experiments.pitch_fix --config config.emodb.yaml
     python -m experiments.pitch_fix --config config.emodb.yaml --model wavlm-large-odyssey
+    python -m experiments.pitch_fix --config config.emodb.yaml --dataset msppodcast --per-actor 30
 """
 import argparse
 
@@ -34,7 +35,7 @@ def main(args):
     results = cfg["paths"]["output_dir"] / "experiments"
     device = pick_device()
     hf_cache = cfg["paths"]["hf_cache"]
-    clips, df, male, voice, pitch, shifts = actor_table(cfg, args.actors)
+    clips, df, male, voice, pitch, shifts = actor_table(cfg, args.dataset, args.actors, args.per_actor)
     knobs = {k: torch.load(results / f"pitch_knob_{run_name(k, args.model, fit_subset=args.fit_subset)}.pt",
                            weights_only=False)["directions"][KNOB] for k in args.knobs}
     print(f"{len(clips)} clips, {len(voice)} actors; knob length per semitone: "
@@ -46,6 +47,8 @@ def main(args):
     versions = [(k, t) for k in knobs for t in TARGETS]
     outputs = {v: [] for v in ["original", *versions]}
     for clip in clips:
+        if clip.speaker not in voice:  # no neutral clips, so no natural voice pitch
+            continue
         signal = load_audio(clip.path)
         out, h = run(signal)
         outputs["original"].append(out)
@@ -54,6 +57,7 @@ def main(args):
             push = (voiced * float(shifts[t][clip.speaker]) * knobs[k]).to(device)
             outputs[k, t].append(run(signal, lambda x, p=push: x + p.to(x))[0])
     arousal = {v: torch.stack(o)[:, 0].numpy() for v, o in outputs.items()}
+    df = df[df["actor"].isin(voice.index)].reset_index(drop=True)
 
     print(f"\n{args.model + ' arousal':>40}{'men':>16}{'per st of voice':>18}{'per sd of human':>18}"
           f"{'change: men':>18}{'per st':>18}   (change from the original, paired)")
@@ -70,7 +74,7 @@ def main(args):
             line += f"{f'{cb[0]:+.2f} ± {ch[0]:.2f}':>18}{f'{cb[1]:+.3f} ± {ch[1]:.3f}':>18}"
         print(line)
 
-    audio = results / "voice_bias_cremad.pt"
+    audio = results / f"voice_bias_{args.dataset}.pt"
     bias = torch.load(audio, weights_only=False) if audio.exists() else None
     # the same clips and model, unless one run was a quick test
     if bias is not None and len(bias["clips"]) == len(df) and args.model in bias["outputs"]["original"]:
@@ -80,16 +84,18 @@ def main(args):
             cb, ch = changes["audio", t]
             print(f"{'audio (Praat), ' + t:>40}{'':>52}{f'{cb[0]:+.2f} ± {ch[0]:.2f}':>18}{f'{cb[1]:+.3f} ± {ch[1]:.3f}':>18}")
 
-    path = results / f"pitch_fix_{run_name('cremad', args.model, fit_subset=args.fit_subset)}.pt"
+    path = results / f"pitch_fix_{run_name(args.dataset, args.model, fit_subset=args.fit_subset)}.pt"
     torch.save({"clips": df, "arousal": arousal, "shifts": shifts, "fits": fits, "changes": changes}, path)
     print(f"Saved → {path}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="The pitch knob as a fix for the voice bias")
+    parser.add_argument("--dataset", default="cremad", choices=("cremad", "msppodcast"))
     parser.add_argument("--model", default=MODEL, choices=MODELS)
     parser.add_argument("--knobs", nargs="+", default=list(KNOBS), help="The datasets the knobs were fitted on.")
     parser.add_argument("--fit-subset", type=int, default=1, help="Which pitch_knob run (its --fit-subset).")
     parser.add_argument("--actors", type=int, help="Only the first this many actors (for a quick test).")
+    parser.add_argument("--per-actor", type=int, help="At most this many clips per actor (as in voice_bias).")
     parser.add_argument("--config", help="Config file (default: config.yaml).")
     main(parser.parse_args())
