@@ -102,12 +102,13 @@ def actor_table(cfg, dataset="cremad", n_actors=None, per_actor=None):
             chosen.update(rng.permutation([i for i, clip in enumerate(clips) if clip.speaker == actor])[:per_actor].tolist())
         clips = [clip for i, clip in enumerate(clips) if i in chosen]
 
-    df = pd.DataFrame({"actor": [clip.speaker for clip in clips], "emotion": [clip.label for clip in clips],
-                       "human": human.loc[[clip.id for clip in clips]].to_numpy(),
+    df = pd.DataFrame({"id": [clip.id for clip in clips], "actor": [clip.speaker for clip in clips],
+                       "emotion": [clip.label for clip in clips], "human": human.loc[[clip.id for clip in clips]].to_numpy(),
                        "f0": [mean_f0(load_audio(clip.path)) for clip in clips]})
     df["male"] = (df["actor"].map(sex) == "male").astype(float)
     male = df.groupby("actor")["male"].first()
-    voice = df[df["emotion"] == "neutral"].groupby("actor")["f0"].mean()  # natural voice pitch, st
+    # natural voice pitch, st; actors without a neutral clip Praat can measure have none and are left out
+    voice = df[df["emotion"] == "neutral"].groupby("actor")["f0"].mean().dropna()
     pitch = (voice - voice.groupby(male).transform("mean")).rename("pitch")  # within sex
     shifts = {"original": None, "resynthesised": 0 * voice, "same pitch within sex": -pitch,
               "same pitch for all": voice.mean() - voice}
@@ -129,9 +130,11 @@ def main(args):
     outputs = {v: {name: [] for name in predictors} for v in VERSIONS}
     measured, kept = {v: [] for v in VERSIONS}, []
     for i, clip in enumerate(clips):
+        if clip.speaker not in voice:  # no natural voice pitch, so no shift
+            continue
         signal = load_audio(clip.path)
         audio = {v: signal if s is None else resynthesise(signal, 1, float(s[clip.speaker])) for v, s in shifts.items()}
-        if clip.speaker not in voice or any(a is None for a in audio.values()):
+        if any(a is None for a in audio.values()):
             continue
         kept.append(i)
         for v, a in audio.items():

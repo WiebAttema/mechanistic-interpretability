@@ -36,7 +36,12 @@ def main(args):
     device = pick_device()
     hf_cache = cfg["paths"]["hf_cache"]
     clips, df, male, voice, pitch, shifts = actor_table(cfg, args.dataset, args.actors, args.per_actor)
-    knobs = {k: torch.load(results / f"pitch_knob_{run_name(k, args.model, fit_subset=args.fit_subset)}.pt",
+    audio = results / f"voice_bias_{args.dataset}.pt"
+    bias = torch.load(audio, weights_only=False) if audio.exists() else None
+    # the clips voice_bias kept (Praat found enough voice in every version), so both runs compare the same clips
+    done = set(bias["clips"]["id"]) if bias is not None and "id" in bias["clips"] else None
+    use = [clip.speaker in voice and (done is None or clip.id in done) for clip in clips]
+    knobs ={k: torch.load(results / f"pitch_knob_{run_name(k, args.model, fit_subset=args.fit_subset)}.pt",
                            weights_only=False)["directions"][KNOB] for k in args.knobs}
     print(f"{len(clips)} clips, {len(voice)} actors; knob length per semitone: "
           + ", ".join(f"{k} {float(d.norm()):.2f}" for k, d in knobs.items()))
@@ -46,8 +51,8 @@ def main(args):
     step, seen = layer_layout(encoder.model.config)["cnn"]
     versions = [(k, t) for k in knobs for t in TARGETS]
     outputs = {v: [] for v in ["original", *versions]}
-    for clip in clips:
-        if clip.speaker not in voice:  # no neutral clips, so no natural voice pitch
+    for clip, u in zip(clips, use):
+        if not u:  # no natural voice pitch, or left out by voice_bias
             continue
         signal = load_audio(clip.path)
         out, h = run(signal)
@@ -57,7 +62,7 @@ def main(args):
             push = (voiced * float(shifts[t][clip.speaker]) * knobs[k]).to(device)
             outputs[k, t].append(run(signal, lambda x, p=push: x + p.to(x))[0])
     arousal = {v: torch.stack(o)[:, 0].numpy() for v, o in outputs.items()}
-    df = df[df["actor"].isin(voice.index)].reset_index(drop=True)
+    df = df[use].reset_index(drop=True)
 
     print(f"\n{args.model + ' arousal':>40}{'men':>16}{'per st of voice':>18}{'per sd of human':>18}"
           f"{'change: men':>18}{'per st':>18}   (change from the original, paired)")
@@ -74,8 +79,6 @@ def main(args):
             line += f"{f'{cb[0]:+.2f} ± {ch[0]:.2f}':>18}{f'{cb[1]:+.3f} ± {ch[1]:.3f}':>18}"
         print(line)
 
-    audio = results / f"voice_bias_{args.dataset}.pt"
-    bias = torch.load(audio, weights_only=False) if audio.exists() else None
     # the same clips and model, unless one run was a quick test
     if bias is not None and len(bias["clips"]) == len(df) and args.model in bias["outputs"]["original"]:
         before = bias["outputs"]["resynthesised"][args.model][:, 0]
