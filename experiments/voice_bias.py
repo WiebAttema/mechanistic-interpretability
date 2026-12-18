@@ -3,10 +3,11 @@ and is it the pitch?
 
 Every clip of CREMA-D (91 actors, the same 12 sentences in 6 acted emotions) or of MSP-Podcast's
 MSP_TEST partitions (podcast speakers, at most --per-actor clips each) runs through the models of
-pitch_sweep. Per clip, with each emotion's mean removed (the acted one; MSP-Podcast: the consensus class):
-- the model's arousal-like output, in sd over clips;
+pitch_sweep (or --models, any of pitch_sweep's). Per clip, with each emotion's mean removed (the acted one;
+MSP-Podcast: the consensus class):
+- the model's arousal-like output (--rating valence: its valence output), in sd over clips;
 - the human one, in sd over clips: CREMA-D, the share of the voice-only listeners (about 9 per clip)
-  who heard anger, fear or happiness; MSP-Podcast, the listeners' mean arousal rating.
+  who heard anger, fear or happiness; MSP-Podcast, the listeners' mean arousal (or valence) rating.
 Per speaker ("actor"): the means of both, and the natural voice pitch, the mean F0 (Praat) of the
 speaker's neutral clips minus the mean of the speakers of the same sex. With each actor one point, the model's
 arousal is regressed on the human one, the sex and the voice pitch: what the model gives men, or
@@ -21,6 +22,8 @@ leftover once the pitch is the same is not the pitch.
 
     python -m experiments.voice_bias --config config.emodb.yaml
     python -m experiments.voice_bias --config config.emodb.yaml --dataset msppodcast --per-actor 30
+    python -m experiments.voice_bias --config config.emodb.yaml --dataset msppodcast --per-actor 30 \
+        --rating valence --tag valence --models w2v2-pretrained w2v2-valence-s1 w2v2-valence-s2 w2v2-valence-s3
 """
 import argparse
 from pathlib import Path
@@ -32,6 +35,7 @@ import torch
 from audiointerp.config import load_config
 from audiointerp.data import load_audio, load_index, msp_labels
 from audiointerp.utils import pick_device
+from experiments.models import MODELS
 from experiments.pitch_sweep import SWEEP, load_predictor
 from experiments.praat import mean_f0, resynthesise
 
@@ -51,13 +55,14 @@ def crema_metadata(cache_root):
     return share, sex
 
 
-def msp_metadata(root):
-    """Per clip id: the listeners' mean arousal rating; per speaker: sex (speakers of unknown sex left out)."""
+def msp_metadata(root, rating="arousal"):
+    """Per clip id: the listeners' mean arousal (or valence) rating; per speaker: sex (speakers of unknown sex
+    left out)."""
     labels = msp_labels(root)
     labels = labels[(labels["SpkrID"] != "Unknown") & labels["Gender"].isin(["Male", "Female"])]
-    arousal = labels["EmoAct"].astype(float)
-    arousal.index = [Path(name).stem for name in arousal.index]
-    return arousal, labels.groupby("SpkrID")["Gender"].first().str.lower().to_dict()
+    human = labels[{"arousal": "EmoAct", "valence": "EmoVal"}[rating]].astype(float)
+    human.index = [Path(name).stem for name in human.index]
+    return human, labels.groupby("SpkrID")["Gender"].first().str.lower().to_dict()
 
 
 def regress(y, X):
@@ -85,14 +90,14 @@ def paired_change(df, after, before, male, pitch):
     return regress(per_actor["change"].to_numpy(), per_actor[["male", "pitch"]].to_numpy())
 
 
-def actor_table(cfg, dataset="cremad", n_actors=None, per_actor=None):
+def actor_table(cfg, dataset="cremad", n_actors=None, per_actor=None, rating="arousal"):
     """The clips of the first n_actors speakers of known sex, at most per_actor of each (a fixed random
-    choice); per clip: actor, emotion, the listeners' arousal, F0, sex; per actor: sex, natural voice pitch
+    choice); per clip: actor, emotion, the listeners' arousal (MSP-Podcast: or valence), F0, sex; per actor: sex, natural voice pitch
     (st), the same within sex, and the shifts of VERSIONS."""
     if dataset == "cremad":
         human, sex = crema_metadata(cfg["paths"].get("cremad"))
     else:
-        human, sex = msp_metadata(cfg["paths"]["msppodcast"])
+        human, sex = msp_metadata(cfg["paths"]["msppodcast"], rating)
     clips = [clip for clip in load_index(dataset, cfg) if clip.speaker in sex]
     actors = sorted({clip.speaker for clip in clips})[:n_actors]
     clips = [clip for clip in clips if clip.speaker in actors]
@@ -118,13 +123,19 @@ def actor_table(cfg, dataset="cremad", n_actors=None, per_actor=None):
 def main(args):
     cfg = load_config(args.config)
     device = pick_device()
-    clips, df, male, voice, pitch, shifts = actor_table(cfg, args.dataset, args.actors, args.per_actor)
+    if args.rating == "valence" and args.dataset != "msppodcast":
+        raise ValueError("valence ratings exist only for msppodcast")
+    clips, df, male, voice, pitch, shifts = actor_table(cfg, args.dataset, args.actors, args.per_actor, args.rating)
     print(f"{len(clips)} clips, {len(voice)} actors ({int(male.sum())} male); voice pitch (neutral clips) sd within "
           f"sex {voice.groupby(male).std().round(2).to_dict()} st (0 = female); men's are "
           f"{voice[male == 1].mean() - voice[male == 0].mean():+.1f} st from women's; shifts up to "
           f"{max(s.abs().max() for s in shifts.values() if s is not None):.1f} st")
 
     predictors = {name: load_predictor(name, device, cfg) for name in args.models}
+    # the output compared with the listeners: the one named after the rating; for arousal, else the arousal-like first
+    column = {name: names.index(args.rating) if args.rating in names else 0 for name, (_, names) in predictors.items()}
+    if args.rating == "valence" and any(args.rating not in names for _, names in predictors.values()):
+        raise ValueError("--rating valence needs models with a valence output")
     outputs = {v: {name: [] for name in predictors} for v in VERSIONS}
     measured, kept = {v: [] for v in VERSIONS}, []
     for i, clip in enumerate(clips):
@@ -144,7 +155,7 @@ def main(args):
     df = df.iloc[kept].reset_index(drop=True)
 
     print(f"\n{len(df)} clips kept. Correlation with the listeners per clip (original audio): " + ", ".join(
-        f"{name} {np.corrcoef(df['human'], outputs['original'][name][:, 0])[0, 1]:.2f}" for name in predictors))
+        f"{name} {np.corrcoef(df['human'], outputs['original'][name][:, column[name]])[0, 1]:.2f}" for name in predictors))
     listeners = per_actor_means(df, ["human"]).join(male).join(pitch)
     b, h = regress(listeners["human"].to_numpy(), listeners[["male", "pitch"]].to_numpy())
     print(f"Listeners, per actor (± 95%): men {b[0]:+.2f} ± {h[0]:.2f} sd, "
@@ -155,24 +166,28 @@ def main(args):
         print(f"\n{v}: the actors' mean F0 as Praat measures it, sd within sex "
               f"{heard.groupby(male).std().round(2).to_dict()} st, men {heard[male == 1].mean() - heard[male == 0].mean():+.1f}"
               f" st from women\n{'beyond what listeners hear':>26}{'men':>16}{'per st of voice':>18}{'per sd of human':>18}")
-        data = df.assign(**{name: o[:, 0] for name, o in outputs[v].items()})
+        data = df.assign(**{name: o[:, column[name]] for name, o in outputs[v].items()})
         per_actor = per_actor_means(data, ["human", *predictors]).join(male).join(pitch)
         for name in predictors:
             b, h = regress(per_actor[name].to_numpy(), per_actor[["human", "male", "pitch"]].to_numpy())
             fits[v, name] = (b, h)
             print(f"{name:>26}{f'{b[1]:+.2f} ± {h[1]:.2f}':>16}{f'{b[2]:+.3f} ± {h[2]:.3f}':>18}{f'{b[0]:+.2f} ± {h[0]:.2f}':>18}")
 
-    out = cfg["paths"]["output_dir"] / "experiments" / f"voice_bias_{args.dataset}.pt"
+    out = cfg["paths"]["output_dir"] / "experiments" / f"voice_bias_{args.dataset}{'_' + args.tag if args.tag else ''}.pt"
     out.parent.mkdir(parents=True, exist_ok=True)
     torch.save({"clips": df, "outputs": outputs, "measured": measured, "voice": voice, "male": male,
-                "shifts": shifts, "fits": fits}, out)
+                "shifts": shifts, "fits": fits, "rating": args.rating, "column": column}, out)
     print(f"Saved → {out}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Do emotion models favour higher voices, and is it the pitch?")
     parser.add_argument("--dataset", default="cremad", choices=("cremad", "msppodcast"))
-    parser.add_argument("--models", nargs="+", default=list(SWEEP), choices=SWEEP, help="Default: all of SWEEP.")
+    parser.add_argument("--models", nargs="+", default=list(SWEEP), choices=dict.fromkeys([*SWEEP, *MODELS]),
+                        help="Default: all of SWEEP.")
+    parser.add_argument("--rating", default="arousal", choices=("arousal", "valence"),
+                        help="Compare the models' valence output with the listeners' valence (msppodcast only).")
+    parser.add_argument("--tag", help="Added to the output file name (for a run with other models than SWEEP).")
     parser.add_argument("--actors", type=int, help="Only the first this many actors (for a quick test).")
     parser.add_argument("--per-actor", type=int, help="At most this many clips per actor (a fixed random choice).")
     parser.add_argument("--config", help="Config file (default: config.yaml).")
