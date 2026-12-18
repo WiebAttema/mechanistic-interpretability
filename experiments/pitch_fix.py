@@ -34,7 +34,6 @@ def main(args):
     cfg = load_config(args.config)
     results = cfg["paths"]["output_dir"] / "experiments"
     device = pick_device()
-    hf_cache = cfg["paths"]["hf_cache"]
     clips, df, male, voice, pitch, shifts = actor_table(cfg, args.dataset, args.actors, args.per_actor)
     audio = results / f"voice_bias_{args.dataset}.pt"
     bias = torch.load(audio, weights_only=False) if audio.exists() else None
@@ -46,7 +45,7 @@ def main(args):
     print(f"{len(clips)} clips, {len(voice)} actors; knob length per semitone: "
           + ", ".join(f"{k} {float(d.norm()):.2f}" for k, d in knobs.items()))
 
-    encoder, head = load_model(args.model, device, str(hf_cache) if hf_cache else None)
+    encoder, head = load_model(args.model, device, cfg)
     run = editable(encoder, head)
     step, seen = layer_layout(encoder.model.config)["cnn"]
     versions = [(k, t) for k in knobs for t in TARGETS]

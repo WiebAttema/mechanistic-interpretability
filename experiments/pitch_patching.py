@@ -42,8 +42,7 @@ def main(args):
     consumer = torch.load(cfg["paths"]["output_dir"] / "experiments" / f"emotion_consumer_{stem}.pt", weights_only=False)
     clips = analysis_clips(cfg, args.dataset, 1 - consumer["fit_subset"])
     device = pick_device()
-    hf_cache = cfg["paths"]["hf_cache"]
-    encoder, head = load_model(args.model, device, str(hf_cache) if hf_cache else None)
+    encoder, head = load_model(args.model, device, cfg)
     run = editable(encoder, head)
 
     Q = consumer["pitch"].to(device)

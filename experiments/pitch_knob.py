@@ -38,8 +38,7 @@ def main(args):
     results = cfg["paths"]["output_dir"] / "experiments"
     stem = run_name(args.dataset, args.model, args.max_directions, args.fit_subset)
     device = pick_device()
-    hf_cache = cfg["paths"]["hf_cache"]
-    encoder, head = load_model(args.model, device, str(hf_cache) if hf_cache else None)
+    encoder, head = load_model(args.model, device, cfg)
     run = editable(encoder, head)
     step, seen = layer_layout(encoder.model.config)["cnn"]
 

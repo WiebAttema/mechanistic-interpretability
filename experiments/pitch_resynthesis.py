@@ -32,8 +32,7 @@ def main(args):
     stem = run_name(args.dataset, args.model, args.max_directions)
     consumer = torch.load(cfg["paths"]["output_dir"] / "experiments" / f"emotion_consumer_{stem}.pt", weights_only=False)
     clips = analysis_clips(cfg, args.dataset, 1 - consumer["fit_subset"])
-    hf_cache = cfg["paths"]["hf_cache"]
-    encoder, head = load_model(args.model, pick_device(), str(hf_cache) if hf_cache else None)
+    encoder, head = load_model(args.model, pick_device(), cfg)
 
     versions = {"original": None, **{f"x{f:g}": (f, 0) for f in FACTORS}, **{f"{s:+d} st": (1, s) for s in SHIFTS if s}}
     outputs, f0, kept = {v: [] for v in versions}, {v: [] for v in versions}, []

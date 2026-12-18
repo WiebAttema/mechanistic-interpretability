@@ -3,7 +3,8 @@
 The two public ones predict arousal, dominance and valence together. The MSP-Podcast 2.0 ones (FINE_TUNED)
 are wav2vec2-large-robust fine-tuned for arousal alone or valence alone, 3 seeds each, on Release 2.0's
 Train partition (by Ali Ozan Memetoglu; README.md in SER_MODELS). Their weights are for use within the
-chair only: they stay on the NAS and never go into this repository.
+chair only: they stay on the NAS and never go into this repository. PRETRAINED is their starting point
+without fine-tuning; a linear readout of arousal and valence (experiments.readout) stands in for a head.
 
 Each is split into an encoder with the interface of audiointerp.encoders (cnn, layer_0 ... layer_N) and
 its own head: head(acts) gives the model's outputs, named in head.outputs. layer_0 is the output of
@@ -23,9 +24,12 @@ SER_MODELS = Path("/nas/student/WiebAttema/ser_models")
 # name -> folder in SER_MODELS, e.g. w2v2-arousal-s1 -> w2v2_aro_lr3e-05_s1
 FINE_TUNED = {f"w2v2-{rating}-s{seed}": f"w2v2_{rating[:3]}_lr3e-05_s{seed}"
               for rating in ("arousal", "valence") for seed in (1, 2, 3)}
+# the same wav2vec2-large-robust without fine-tuning, read by a linear readout (experiments.readout)
+PRETRAINED = "w2v2-pretrained"
 MODELS = {"wav2vec2-large-emotion": "audeering/wav2vec2-large-robust-12-ft-emotion-msp-dim",  # 12 layers
           "wavlm-large-odyssey": "3loi/SER-Odyssey-Baseline-WavLM-Multi-Attributes",  # 24 layers
-          **{name: "facebook/wav2vec2-large-robust" for name in FINE_TUNED}}  # 24 layers, weights from SER_MODELS
+          **{name: "facebook/wav2vec2-large-robust" for name in FINE_TUNED},  # 24 layers, weights from SER_MODELS
+          PRETRAINED: "facebook/wav2vec2-large-robust"}
 MODEL = "wav2vec2-large-emotion"  # the default
 
 
@@ -42,6 +46,23 @@ class Head(torch.nn.Module):
 
     def forward(self, acts):
         return self.out_proj(torch.tanh(self.dense(acts[self.last].mean(dim=0))))
+
+
+class Readout(torch.nn.Module):
+    """A linear readout of the mean of the last layer's frames (experiments.readout)."""
+
+    def __init__(self, hidden, layers, outputs):
+        super().__init__()
+        self.outputs = outputs
+        self.last = f"layer_{layers}"
+        self.linear = torch.nn.Linear(hidden, len(outputs))
+
+    def forward(self, acts):
+        return self.linear(acts[self.last].mean(dim=0))
+
+
+def readout_path(cfg):
+    return cfg["paths"]["output_dir"] / "experiments" / f"readout_{PRETRAINED}.pt"
 
 
 class OdysseyEncoder(_Encoder):
@@ -79,9 +100,10 @@ class OdysseyHead(torch.nn.Module):
         return self.regression(self.pool(x[None], mask))[0]
 
 
-def load_model(name, device, cache_dir):
+def load_model(name, device, cfg):
     """The encoder and the head of one of MODELS. The Odyssey model's code comes from its Hub repo
-    (trust_remote_code)."""
+    (trust_remote_code); PRETRAINED's head is the readout saved by experiments.readout."""
+    cache_dir = str(cfg["paths"]["hf_cache"]) if cfg["paths"]["hf_cache"] else None
     if name == "wavlm-large-odyssey":
         model = AutoModelForAudioClassification.from_pretrained(MODELS[name], trust_remote_code=True,
                                                                 cache_dir=cache_dir).eval()
@@ -94,6 +116,11 @@ def load_model(name, device, cache_dir):
         encoder.model.load_state_dict(part("enc."))
         head = Head(config.hidden_size, config.num_hidden_layers, outputs=(name.split("-")[1],))
         head.load_state_dict(part("head."))
+        return encoder, head.eval()
+    if name == PRETRAINED:
+        saved = torch.load(readout_path(cfg), map_location="cpu", weights_only=True)
+        head = Readout(config.hidden_size, config.num_hidden_layers, saved["outputs"])
+        head.linear.load_state_dict({"weight": saved["weight"], "bias": saved["bias"]})
         return encoder, head.eval()
     with safe_open(hf_hub_download(MODELS[name], "model.safetensors", cache_dir=cache_dir), "pt") as f:
         state = {key.removeprefix("classifier."): f.get_tensor(key) for key in f.keys() if key.startswith("classifier.")}

@@ -71,8 +71,7 @@ def movement_run(factor, what):
 
 def main(args):
     cfg = load_config(args.config)
-    hf_cache = cfg["paths"]["hf_cache"]
-    encoder, head = load_model(args.model, pick_device(), str(hf_cache) if hf_cache else None)
+    encoder, head = load_model(args.model, pick_device(), cfg)
     run = editable(encoder, head)
     step, seen = layer_layout(encoder.model.config)["cnn"]
     max_duration = cfg["max_duration_sec"][args.dataset]
