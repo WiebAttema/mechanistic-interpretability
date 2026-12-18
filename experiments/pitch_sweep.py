@@ -8,11 +8,14 @@ compared in units of its sd over the original clips, and its slope per semitone 
 
 Models: audeering's and 3loi's Odyssey 2024 baseline (WavLM-large) are both trained on MSP-Podcast
 for arousal, dominance and valence; the SUPERB ones on IEMOCAP's 4 classes (wav2vec2-base frozen,
-HuBERT-large frozen).
+HuBERT-large frozen). Any model of experiments.models also runs (--models); its first output takes
+the arousal-like place, so for the MSP-Podcast 2.0 valence models it is valence.
 
     python -m experiments.pitch_sweep --dataset aibo
     python -m experiments.pitch_sweep --dataset emodb --config config.emodb.yaml
     python -m experiments.pitch_sweep --dataset cremad --config config.emodb.yaml
+    python -m experiments.pitch_sweep --dataset msppodcast --config config.emodb.yaml --tag valence \
+        --models w2v2-valence-s1 w2v2-valence-s2 w2v2-valence-s3
 """
 import argparse
 
@@ -33,10 +36,11 @@ SWEEP = ("wav2vec2-large-emotion",  # audeering, MSP-Podcast
          "hubert-large-superb-er")  # IEMOCAP, 4 classes
 
 
-def load_predictor(name, device, cache):
+def load_predictor(name, device, cfg):
     """A function from a clip's samples to the model's outputs, arousal-like first, and their names."""
-    if name == "wav2vec2-large-emotion":
-        encoder, head = load_model(name, device, cache)
+    cache = str(cfg["paths"]["hf_cache"]) if cfg["paths"]["hf_cache"] else None
+    if name in MODELS and name != "wavlm-large-odyssey":  # audeering's, the MSP-Podcast 2.0 ones, the readout
+        encoder, head = load_model(name, device, cfg)
         return lambda signal: head(encoder(signal)), head.outputs
     if name == "wavlm-large-odyssey":
         model = AutoModelForAudioClassification.from_pretrained(MODELS[name], trust_remote_code=True,
@@ -61,9 +65,7 @@ def load_predictor(name, device, cache):
 def main(args):
     cfg = load_config(args.config)
     device = pick_device()
-    hf_cache = cfg["paths"]["hf_cache"]
-    cache = str(hf_cache) if hf_cache else None
-    predictors = {name: load_predictor(name, device, cache) for name in args.models}
+    predictors = {name: load_predictor(name, device, cfg) for name in args.models}
     clips = analysis_clips(cfg, args.dataset, 0) + analysis_clips(cfg, args.dataset, 1)
 
     versions = ["original"] + [f"{s:+d} st" for s in SHIFTS]
@@ -99,7 +101,7 @@ def main(args):
               f"{f'{slope / sd:+.3f} [{(slope - half) / sd:+.3f}, {(slope + half) / sd:+.3f}]':>28}  "
               + " ".join(f"{c:+.2f}" for c in change.mean(axis=0) / sd))
 
-    out = cfg["paths"]["output_dir"] / "experiments" / f"pitch_sweep_{args.dataset}.pt"
+    out = cfg["paths"]["output_dir"] / "experiments" / f"pitch_sweep_{args.dataset}{'_' + args.tag if args.tag else ''}.pt"
     out.parent.mkdir(parents=True, exist_ok=True)
     torch.save({"shifts": SHIFTS, "versions": versions, "outputs": outputs, "f0": f0,
                 "labels": np.array([clip.label for clip in kept]), "speakers": [clip.speaker for clip in kept],
@@ -110,6 +112,8 @@ def main(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Do emotion models read voice pitch as arousal?")
     parser.add_argument("--dataset", required=True, choices=DATASETS)
-    parser.add_argument("--models", nargs="+", default=list(SWEEP), choices=SWEEP, help="Default: all of SWEEP.")
+    parser.add_argument("--models", nargs="+", default=list(SWEEP), choices=dict.fromkeys([*SWEEP, *MODELS]),
+                        help="Default: all of SWEEP; any model of experiments.models also works.")
+    parser.add_argument("--tag", help="Added to the output file name (for a run with other models than SWEEP).")
     parser.add_argument("--config", help="Config file (default: config.yaml).")
     main(parser.parse_args())

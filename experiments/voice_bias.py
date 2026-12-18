@@ -118,15 +118,13 @@ def actor_table(cfg, dataset="cremad", n_actors=None, per_actor=None):
 def main(args):
     cfg = load_config(args.config)
     device = pick_device()
-    hf_cache = cfg["paths"]["hf_cache"]
-    cache = str(hf_cache) if hf_cache else None
     clips, df, male, voice, pitch, shifts = actor_table(cfg, args.dataset, args.actors, args.per_actor)
     print(f"{len(clips)} clips, {len(voice)} actors ({int(male.sum())} male); voice pitch (neutral clips) sd within "
           f"sex {voice.groupby(male).std().round(2).to_dict()} st (0 = female); men's are "
           f"{voice[male == 1].mean() - voice[male == 0].mean():+.1f} st from women's; shifts up to "
           f"{max(s.abs().max() for s in shifts.values() if s is not None):.1f} st")
 
-    predictors = {name: load_predictor(name, device, cache) for name in args.models}
+    predictors = {name: load_predictor(name, device, cfg) for name in args.models}
     outputs = {v: {name: [] for name in predictors} for v in VERSIONS}
     measured, kept = {v: [] for v in VERSIONS}, []
     for i, clip in enumerate(clips):
