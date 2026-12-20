@@ -7,7 +7,8 @@ pitch inside the model instead: every clip of an actor gets the actor's shift (v
 'same pitch for all', in semitones) times the knob added to its voiced layer_0 frames. For each knob
 and target: the same actor-level regression on listeners, sex and voice pitch as voice_bias, and the
 paired change from the original audio, next to the paired change the audio shift gave (from
-voice_bias_<dataset>.pt). --model picks the model; its knobs come from its own pitch_knob runs.
+voice_bias_<dataset>.pt, or voice_bias_<dataset>_<bias tag>.pt). --model picks the model; its knobs come from its own
+pitch_knob runs (--knobs msppodcast: the one fitted on MSP-Podcast itself).
 
     python -m experiments.pitch_fix --config config.emodb.yaml
     python -m experiments.pitch_fix --config config.emodb.yaml --model wavlm-large-odyssey
@@ -19,9 +20,9 @@ import torch
 
 from audiointerp.config import load_config
 from audiointerp.data import load_audio
-from audiointerp.frame_correlation import frame_centres, layer_layout
+from audiointerp.frame_correlation import frame_centres
 from audiointerp.utils import pick_device
-from experiments.models import MODEL, MODELS, editable, load_model, run_name
+from experiments.models import MODEL, MODELS, editable, frame_layout, load_model, run_name
 from experiments.pitch_knob import KNOB
 from experiments.praat import voicing
 from experiments.voice_bias import actor_table, paired_change, per_actor_means, regress
@@ -35,7 +36,7 @@ def main(args):
     results = cfg["paths"]["output_dir"] / "experiments"
     device = pick_device()
     clips, df, male, voice, pitch, shifts = actor_table(cfg, args.dataset, args.actors, args.per_actor)
-    audio = results / f"voice_bias_{args.dataset}.pt"
+    audio = results / f"voice_bias_{args.dataset}{'_' + args.bias_tag if args.bias_tag else ''}.pt"
     bias = torch.load(audio, weights_only=False) if audio.exists() else None
     # the clips voice_bias kept (Praat found enough voice in every version), so both runs compare the same clips
     done = set(bias["clips"]["id"]) if bias is not None and "id" in bias["clips"] else None
@@ -47,7 +48,7 @@ def main(args):
 
     encoder, head = load_model(args.model, device, cfg)
     run = editable(encoder, head)
-    step, seen = layer_layout(encoder.model.config)["cnn"]
+    step, seen = frame_layout(encoder)
     versions = [(k, t) for k in knobs for t in TARGETS]
     outputs = {v: [] for v in ["original", *versions]}
     for clip, u in zip(clips, use):
@@ -96,6 +97,7 @@ if __name__ == "__main__":
     parser.add_argument("--dataset", default="cremad", choices=("cremad", "msppodcast"))
     parser.add_argument("--model", default=MODEL, choices=MODELS)
     parser.add_argument("--knobs", nargs="+", default=list(KNOBS), help="The datasets the knobs were fitted on.")
+    parser.add_argument("--bias-tag", help="The voice_bias run to compare with (its --tag).")
     parser.add_argument("--fit-subset", type=int, default=1, help="Which pitch_knob run (its --fit-subset).")
     parser.add_argument("--actors", type=int, help="Only the first this many actors (for a quick test).")
     parser.add_argument("--per-actor", type=int, help="At most this many clips per actor (as in voice_bias).")

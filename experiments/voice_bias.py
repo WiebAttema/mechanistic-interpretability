@@ -35,7 +35,7 @@ import torch
 from audiointerp.config import load_config
 from audiointerp.data import load_audio, load_index, msp_labels
 from audiointerp.utils import pick_device
-from experiments.models import MODELS
+from experiments.models import MODELS, ModelNames
 from experiments.pitch_sweep import SWEEP, load_predictor
 from experiments.praat import mean_f0, resynthesise
 
@@ -183,7 +183,7 @@ def main(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Do emotion models favour higher voices, and is it the pitch?")
     parser.add_argument("--dataset", default="cremad", choices=("cremad", "msppodcast"))
-    parser.add_argument("--models", nargs="+", default=list(SWEEP), choices=dict.fromkeys([*SWEEP, *MODELS]),
+    parser.add_argument("--models", nargs="+", default=list(SWEEP), choices=ModelNames(dict.fromkeys([*SWEEP, *MODELS])),
                         help="Default: all of SWEEP.")
     parser.add_argument("--rating", default="arousal", choices=("arousal", "valence"),
                         help="Compare the models' valence output with the listeners' valence (msppodcast only).")

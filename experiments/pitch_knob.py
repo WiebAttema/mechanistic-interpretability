@@ -23,9 +23,9 @@ import torch
 
 from audiointerp.config import load_config
 from audiointerp.data import DATASETS, analysis_clips, load_audio
-from audiointerp.frame_correlation import frame_centres, layer_layout
+from audiointerp.frame_correlation import frame_centres
 from audiointerp.utils import pick_device
-from experiments.models import MODEL, MODELS, editable, load_model, run_name
+from experiments.models import MODEL, MODELS, editable, frame_layout, load_model, run_name
 from experiments.praat import resynthesise, voicing
 
 SHIFTS = (-4, -2, 2, 4)
@@ -40,7 +40,7 @@ def main(args):
     device = pick_device()
     encoder, head = load_model(args.model, device, cfg)
     run = editable(encoder, head)
-    step, seen = layer_layout(encoder.model.config)["cnn"]
+    step, seen = frame_layout(encoder)
 
     def shifted(clip):
         """The clip resynthesised with every shift (0 included), or None if Praat finds too little voice."""

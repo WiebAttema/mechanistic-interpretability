@@ -1,11 +1,13 @@
-"""A linear readout of arousal and valence for the pretrained wav2vec2-large-robust (no fine-tuning), so the
-starting point of the MSP-Podcast 2.0 models can be opened up like them (experiments.models, PRETRAINED).
+"""Linear readouts of arousal and valence for an encoder without an emotion head (experiments.models, READOUTS),
+so it can be opened up like the fine-tuned models: e.g. the pretrained wav2vec2-large-robust they start from.
 
-Like the fine-tuned models' heads, it reads the mean of the last layer's frames. Ridge regression (its
-strength chosen by cross-validation) on --train-clips random clips of MSP-Podcast 2.0's Train partition, on
-the fine-tuned models' scale ((rating - 1) / 6); checked by CCC on --dev-clips random clips of Development.
+Like the fine-tuned models' heads, a readout reads the mean of one layer's frames; one is fitted for every layer
+(layer_0 ... layer_24). Ridge regression on standardised features (its strength chosen by cross-validation; the
+weights are then given back for the raw features) on --train-clips random clips
+of MSP-Podcast 2.0's Train partition, on the fine-tuned models' scale ((rating - 1) / 6); checked by CCC on
+--dev-clips random clips of Development. The models use the last layer's (name) or layer k's (name-l<k>).
 
-    python -m experiments.readout --config config.emodb.yaml
+    python -m experiments.readout --config config.emodb.yaml --model w2v2-pretrained
 """
 import argparse
 from pathlib import Path
@@ -17,9 +19,8 @@ from sklearn.linear_model import RidgeCV
 
 from audiointerp.config import load_config
 from audiointerp.data import load_audio
-from audiointerp.encoders import load_encoder
 from audiointerp.utils import pick_device
-from experiments.models import MODELS, PRETRAINED, readout_path
+from experiments.models import LAYERS, READOUTS, emotion_encoder, readout_path
 
 RATINGS = {"arousal": "EmoAct", "valence": "EmoVal"}
 
@@ -33,35 +34,43 @@ def main(args):
     cfg = load_config(args.config)
     root = Path(cfg["paths"]["msppodcast"])
     labels = pd.read_csv(root / "Labels" / "labels_consensus.csv", index_col="FileName")
-    cache = str(cfg["paths"]["hf_cache"]) if cfg["paths"]["hf_cache"] else None
-    encoder = load_encoder({"hf_id": MODELS[PRETRAINED], "family": "wav2vec2"}, pick_device(), cache_dir=cache)
-    last = f"layer_{encoder.model.config.num_hidden_layers}"
+    encoder, _ = emotion_encoder(args.model, pick_device(), cfg)
     rng = np.random.default_rng(0)
 
     def pooled(partition, n):
-        """The mean last-layer frame and the two ratings of n random clips of a partition."""
+        """Every layer's mean frame, (layers, clips, dim), and the two ratings of n random clips of a partition."""
         names = rng.choice(labels.index[labels["Split_Set"] == partition], n, replace=False)
-        x = np.stack([encoder(load_audio(root / "Audios" / name, cfg["max_duration_sec"]["msppodcast"]))[last]
-                      .mean(dim=0).numpy() for name in names])
-        return x, (labels.loc[names, list(RATINGS.values())].to_numpy(float) - 1) / 6
+        x = []
+        for name in names:
+            acts = encoder(load_audio(root / "Audios" / name, cfg["max_duration_sec"]["msppodcast"]))
+            x.append(torch.stack([acts[f"layer_{k}"].mean(dim=0) for k in range(LAYERS + 1)]).numpy())
+        return np.stack(x, axis=1), (labels.loc[names, list(RATINGS.values())].to_numpy(float) - 1) / 6
 
-    train, dev = pooled("Train", args.train_clips), pooled("Development", args.dev_clips)
-    ridge = RidgeCV(alphas=np.logspace(-3, 4, 15)).fit(*train)
-    scores = {split: {rating: float(ccc(ridge.predict(x)[:, j], y[:, j])) for j, rating in enumerate(RATINGS)}
-              for split, (x, y) in {"Train": train, "Development": dev}.items()}
-    print(f"{PRETRAINED}, mean of {last}: ridge strength {ridge.alpha_:g}; CCC " + "; ".join(
-        f"{split} " + ", ".join(f"{r} {c:.3f}" for r, c in s.items()) for split, s in scores.items()))
+    (x_train, y_train), (x_dev, y_dev) = pooled("Train", args.train_clips), pooled("Development", args.dev_clips)
+    layers = {}
+    print(f"{args.model}: CCC of a linear readout of each layer's mean frame\n{'layer':>6}{'ridge':>8}"
+          + "".join(f"{split + ' ' + r:>20}" for split in ("Train", "Development") for r in RATINGS))
+    for k in range(LAYERS + 1):
+        mean, sd = x_train[k].mean(axis=0), x_train[k].std(axis=0) + 1e-8
+        ridge = RidgeCV(alphas=np.logspace(-2, 6, 17)).fit((x_train[k] - mean) / sd, y_train)
+        weight = ridge.coef_ / sd  # the same readout on the raw features
+        bias = ridge.intercept_ - weight @ mean
+        scores = {split: {r: float(ccc((x @ weight.T + bias)[:, j], y[:, j])) for j, r in enumerate(RATINGS)}
+                  for split, (x, y) in {"Train": (x_train[k], y_train), "Development": (x_dev[k], y_dev)}.items()}
+        layers[k] = {"linear": {"weight": torch.tensor(weight, dtype=torch.float32),
+                                "bias": torch.tensor(bias, dtype=torch.float32)},
+                     "alpha": float(ridge.alpha_), "ccc": scores}
+        print(f"{k:>6}{ridge.alpha_:>8.3g}" + "".join(f"{c:>20.3f}" for s in scores.values() for c in s.values()))
 
-    out = readout_path(cfg)
+    out = readout_path(cfg, args.model)
     out.parent.mkdir(parents=True, exist_ok=True)
-    torch.save({"outputs": tuple(RATINGS), "weight": torch.tensor(ridge.coef_, dtype=torch.float32),
-                "bias": torch.tensor(ridge.intercept_, dtype=torch.float32), "alpha": float(ridge.alpha_),
-                "ccc": scores}, out)
+    torch.save({"outputs": tuple(RATINGS), "layers": layers}, out)
     print(f"Saved → {out}")
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="A linear readout of arousal and valence for the pretrained model")
+    parser = argparse.ArgumentParser(description="Linear readouts of arousal and valence, one per layer")
+    parser.add_argument("--model", default="w2v2-pretrained", choices=READOUTS)
     parser.add_argument("--train-clips", type=int, default=8000)
     parser.add_argument("--dev-clips", type=int, default=2000)
     parser.add_argument("--config", help="Config file (default: config.yaml).")

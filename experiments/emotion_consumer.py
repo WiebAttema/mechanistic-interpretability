@@ -30,9 +30,9 @@ from audiointerp.ablate_dim import random_subspace, readout_subspace, removed_sh
 from audiointerp.config import load_config
 from audiointerp.data import DATASETS, analysis_clips, load_audio
 from audiointerp.egemaps import egemaps_frames_dir
-from audiointerp.frame_correlation import F0, align, frame_centres, layer_layout, load_egemaps
+from audiointerp.frame_correlation import F0, align, frame_centres, load_egemaps
 from audiointerp.utils import pick_device
-from experiments.models import MODEL, MODELS, editable, load_model, run_name
+from experiments.models import MODEL, MODELS, editable, frame_layout, load_model, run_name
 
 FACTORS = (0, 0.5, 1, 1.5, 2)
 CONTROLS = {"loudness": "Loudness_sma3", "HNR": "HNRdBACF_sma3nz", "alpha ratio": "alphaRatio_sma3",
@@ -73,7 +73,7 @@ def main(args):
     cfg = load_config(args.config)
     encoder, head = load_model(args.model, pick_device(), cfg)
     run = editable(encoder, head)
-    step, seen = layer_layout(encoder.model.config)["cnn"]
+    step, seen = frame_layout(encoder)
     max_duration = cfg["max_duration_sec"][args.dataset]
 
     def normal_run(clips):

@@ -26,7 +26,7 @@ from transformers import AutoFeatureExtractor, AutoModelForAudioClassification
 from audiointerp.config import load_config
 from audiointerp.data import DATASETS, SAMPLING_RATE, analysis_clips, load_audio
 from audiointerp.utils import pick_device
-from experiments.models import MODELS, load_model
+from experiments.models import MODELS, ModelNames, load_model
 from experiments.praat import mean_f0, resynthesise
 
 SHIFTS = (-8, -6, -4, -2, 0, 2, 4, 6, 8)
@@ -112,7 +112,7 @@ def main(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Do emotion models read voice pitch as arousal?")
     parser.add_argument("--dataset", required=True, choices=DATASETS)
-    parser.add_argument("--models", nargs="+", default=list(SWEEP), choices=dict.fromkeys([*SWEEP, *MODELS]),
+    parser.add_argument("--models", nargs="+", default=list(SWEEP), choices=ModelNames(dict.fromkeys([*SWEEP, *MODELS])),
                         help="Default: all of SWEEP; any model of experiments.models also works.")
     parser.add_argument("--tag", help="Added to the output file name (for a run with other models than SWEEP).")
     parser.add_argument("--config", help="Config file (default: config.yaml).")
