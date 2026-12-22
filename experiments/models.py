@@ -183,20 +183,24 @@ def frame_layout(encoder):
     return (320, 0) if isinstance(encoder, WhisperEncoder) else layer_layout(encoder.model.config)["cnn"]
 
 
-def editable(encoder, head):
-    """run(signal, edit=None) gives the model's outputs and its layer_0 frames, (frames, dim), with
-    edit(h) applied to the layer_0 frames on their way into the transformer. The frames it gives are those
-    before the edit (Whisper) or after it (the others); the experiments take them from runs without an edit."""
+def editable(encoder, head, layer=0):
+    """run(signal, edit=None) gives the model's outputs and its frames at layer_<layer>, (frames, dim), with
+    edit(h) applied to those frames on their way into transformer block <layer> (layer_0: into the
+    transformer). The frames it gives are those before the edit (Whisper, and every layer above 0) or after
+    it (layer_0 of the others); the experiments take them from runs without an edit."""
     state = {"edit": None, "frames": None}
-    if isinstance(encoder, WhisperEncoder):
-        # Whisper's dropout here is no module, and every clip is padded to 30 s: the edit goes into the first
-        # layer's input, on the clip's own frames only
+    whisper = isinstance(encoder, WhisperEncoder)
+    if whisper or layer > 0:
+        # Whisper's dropout here is no module, and every clip is padded to 30 s: the edit goes into the
+        # block's input, on the clip's own frames only (state["frames"]; None = all of them)
         def pre_hook(_module, args):
             if state["edit"] is None:
                 return None
             h, n = args[0], state["frames"]
-            return (torch.cat([state["edit"](h[:, :n]), h[:, n:]], dim=1), *args[1:])
-        encoder.model.layers[0].register_forward_pre_hook(pre_hook)
+            edited = state["edit"](h) if n is None else torch.cat([state["edit"](h[:, :n]), h[:, n:]], dim=1)
+            return (edited, *args[1:])
+        blocks = encoder.model.layers if whisper else encoder.model.encoder.layers
+        blocks[layer].register_forward_pre_hook(pre_hook)
     else:
         def hook(_module, _inputs, output):
             return output if state["edit"] is None else state["edit"](output)
@@ -209,11 +213,11 @@ def editable(encoder, head):
             state["frames"] = real_frames(positions, len(signal), positions * 320)
         acts = encoder(signal)
         with torch.no_grad():
-            return head(acts), acts["layer_0"]
+            return head(acts), acts[f"layer_{layer}"]
     return run
 
 
-def run_name(dataset, model=MODEL, max_directions=100, fit_subset=1):
+def run_name(dataset, model=MODEL, max_directions=100, fit_subset=1, layer=0):
     """File name stem the experiments share; the defaults leave their part out."""
     return (dataset + ("" if model == MODEL else f"_{model}") + ("" if max_directions == 100 else f"_max{max_directions}")
-            + ("" if fit_subset == 1 else f"_fit{fit_subset}"))
+            + ("" if layer == 0 else f"_layer{layer}") + ("" if fit_subset == 1 else f"_fit{fit_subset}"))

@@ -36,10 +36,11 @@ KNOB = "knob (inside the pitch subspace)"
 def main(args):
     cfg = load_config(args.config)
     results = cfg["paths"]["output_dir"] / "experiments"
-    stem = run_name(args.dataset, args.model, args.max_directions, args.fit_subset)
+    stem = run_name(args.dataset, args.model, args.max_directions, args.fit_subset, args.layer)
     device = pick_device()
     encoder, head = load_model(args.model, device, cfg)
-    run = editable(encoder, head)
+    run = editable(encoder, head, args.layer)
+    print(f"edits at layer_{args.layer} (\"layer_0\" below means this layer)")
     step, seen = frame_layout(encoder)
 
     def shifted(clip):
@@ -49,7 +50,7 @@ def main(args):
         return None if any(a is None for a in audio.values()) else audio
 
     if args.knob_from:  # the directions of another dataset's run, tested here
-        source = run_name(args.knob_from, args.model, args.max_directions, args.fit_subset)
+        source = run_name(args.knob_from, args.model, args.max_directions, args.fit_subset, args.layer)
         directions = torch.load(results / f"pitch_knob_{source}.pt", weights_only=False)["directions"]
         stem += f"_knob_{args.knob_from}"
         print(f"directions from pitch_knob_{source}.pt")
@@ -124,5 +125,7 @@ if __name__ == "__main__":
     parser.add_argument("--fit-subset", type=int, default=1, help="Which emotion_consumer run (its --fit-subset).")
     parser.add_argument("--knob-from", choices=DATASETS,
                         help="Test the directions of this dataset's pitch_knob run instead of fitting them here.")
+    parser.add_argument("--layer", type=int, default=0,
+                        help="Edit the frames going into this transformer block (layer_<k>), not layer_0.")
     parser.add_argument("--config", help="Config file (default: config.yaml).")
     main(parser.parse_args())

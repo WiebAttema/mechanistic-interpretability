@@ -38,12 +38,13 @@ def swap(hv, project):
 
 def main(args):
     cfg = load_config(args.config)
-    stem = run_name(args.dataset, args.model, args.max_directions, args.fit_subset)
+    stem = run_name(args.dataset, args.model, args.max_directions, args.fit_subset, args.layer)
     consumer = torch.load(cfg["paths"]["output_dir"] / "experiments" / f"emotion_consumer_{stem}.pt", weights_only=False)
     clips = analysis_clips(cfg, args.dataset, 1 - consumer["fit_subset"])
     device = pick_device()
     encoder, head = load_model(args.model, device, cfg)
-    run = editable(encoder, head)
+    run = editable(encoder, head, args.layer)
+    print(f"edits at layer_{args.layer} (\"layer_0\" below means this layer)")
 
     Q = consumer["pitch"].to(device)
     inside = lambda S: lambda d: d @ S.to(d) @ S.to(d).T
@@ -111,5 +112,7 @@ if __name__ == "__main__":
     parser.add_argument("--max-directions", type=int, default=100,
                         help="Which emotion_consumer run (its --max-directions).")
     parser.add_argument("--controls", type=int, default=5, help="Random subspaces of the same size.")
+    parser.add_argument("--layer", type=int, default=0,
+                        help="Edit the frames going into this transformer block (layer_<k>), not layer_0.")
     parser.add_argument("--config", help="Config file (default: config.yaml).")
     main(parser.parse_args())

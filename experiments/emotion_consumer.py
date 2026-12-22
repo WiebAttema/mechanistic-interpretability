@@ -72,7 +72,8 @@ def movement_run(factor, what):
 def main(args):
     cfg = load_config(args.config)
     encoder, head = load_model(args.model, pick_device(), cfg)
-    run = editable(encoder, head)
+    run = editable(encoder, head, args.layer)
+    print(f"edits at layer_{args.layer}")
     step, seen = frame_layout(encoder)
     max_duration = cfg["max_duration_sec"][args.dataset]
 
@@ -133,10 +134,10 @@ def main(args):
         for what in subspaces:
             print(f"{what:>14}" + "".join(f"{change(movement_run(f, what), j):+8.3f}" for f in FACTORS))
 
-    stem = run_name(args.dataset, args.model, args.max_directions, args.fit_subset)
+    stem = run_name(args.dataset, args.model, args.max_directions, args.fit_subset, args.layer)
     out = cfg["paths"]["output_dir"] / "experiments" / f"emotion_consumer_{stem}.pt"
     out.parent.mkdir(parents=True, exist_ok=True)
-    torch.save({"model": args.model, "outputs": head.outputs, "fit_subset": args.fit_subset, "pitch": pitch,
+    torch.save({"model": args.model, "outputs": head.outputs, "fit_subset": args.fit_subset, "layer": args.layer, "pitch": pitch,
                 "r2_fit": r2, "controls": controls, "mean": mean, "factors": FACTORS, "results": results,
                 "spread": spread}, out)
     print(f"Saved → {out}")
@@ -151,5 +152,7 @@ if __name__ == "__main__":
                         help="At most this many pitch directions; the other subspaces get as many as pitch ends up with.")
     parser.add_argument("--fit-subset", type=int, default=1, choices=(0, 1),
                         help="Analysis subset the subspaces are fitted on; tested on the other one.")
+    parser.add_argument("--layer", type=int, default=0,
+                        help="Edit the frames going into this transformer block (layer_<k>), not layer_0.")
     parser.add_argument("--config", help="Config file (default: config.yaml).")
     main(parser.parse_args())
