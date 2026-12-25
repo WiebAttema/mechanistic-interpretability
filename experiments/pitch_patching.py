@@ -6,7 +6,8 @@ timing, so the frames line up one to one. Then the model runs on x1 again with o
 layer_0 frames swapped for v's (activation patching): h1 + (hv - h1) S S^T for a subspace S. The share
 of v's change it carries is (patched - x1) / (v - x1), mean over clips with a bootstrap 95% interval.
 The parts: the pitch subspace Q of emotion_consumer, everything outside it (the rest of layer_0), the
-descriptor subspaces of emotion_consumer and random subspaces, all as large as Q. Also printed: the
+descriptor subspaces of emotion_consumer and random subspaces, all as large as Q, and the overlap taken out
+(without): Q without the span of the descriptor subspaces, each descriptor subspace without Q. Also printed: the
 share of the frames' change (squared length) inside each part; a part that carries more of the
 outputs' change than of the frames' change is one the model listens to. Needs the emotion_consumer
 run with the same --fit-subset and --max-directions.
@@ -29,6 +30,15 @@ from experiments.praat import resynthesise
 
 VERSIONS = {"x0": (0, 0), "x2": (2, 0), "-4 st": (1, -4), "+4 st": (1, 4)}  # resynthesise's factor, shift
 REST = "rest of layer_0"
+ONLY = "pitch w/o cues"
+
+
+def without(A, B):
+    """Orthonormal basis of span(A) with span(B) taken out, and how much of A is left (mean squared length)."""
+    U, s, _ = torch.linalg.svd(B, full_matrices=False)
+    U = U[:, s > 1e-6 * s[0]]
+    rest = A - U @ (U.T @ A)
+    return torch.linalg.qr(rest).Q, float(rest.pow(2).sum(dim=0).mean())
 
 
 def swap(hv, project):
@@ -51,6 +61,14 @@ def main(args):
     parts = {"pitch": inside(Q), REST: lambda d: d - inside(Q)(d),
              **{name: inside(S.to(device)) for name, S in consumer["controls"].items()},
              **{f"random {c}": inside(random_subspace(*Q.shape, seed=c).to(device)) for c in range(args.controls)}}
+    cues = {name: S.to(device) for name, S in consumer["controls"].items()}
+    Q_only, left = without(Q, torch.cat(list(cues.values()), dim=1))
+    parts[ONLY] = inside(Q_only)
+    print(f"pitch without the cue subspaces: {left:.2f} of its squared length left")
+    for name, S in cues.items():
+        S_only, left = without(S, Q)
+        parts[f"{name} w/o pitch"] = inside(S_only)
+        print(f"{name} without pitch: {left:.2f} left")
 
     outputs, patched, energy, kept = defaultdict(list), defaultdict(list), defaultdict(list), []
     for i, clip in enumerate(clips):
@@ -87,14 +105,14 @@ def main(args):
                                              for j, o in enumerate(head.outputs)) for v in VERSIONS))
     for j, output in enumerate(head.outputs):
         print(f"\nshare of the {output} change carried when only this part of layer_0 is swapped "
-              f"[95% interval over clips]\n{'':>18}" + "".join(f"{v:>22}" for v in VERSIONS))
+              f"[95% interval over clips]\n{'':>22}" + "".join(f"{v:>22}" for v in VERSIONS))
         for name in parts:
-            print(f"{name:>18}" + "".join(f"{share[v, name][j]:7.2f} [{interval[v, name][0, j]:5.2f}, "
+            print(f"{name:>22}" + "".join(f"{share[v, name][j]:7.2f} [{interval[v, name][0, j]:5.2f}, "
                                           f"{interval[v, name][1, j]:5.2f}]" for v in VERSIONS))
-    print(f"\nshare of the frames' change at layer_0 (squared length) inside each part, mean over clips\n{'':>18}"
+    print(f"\nshare of the frames' change at layer_0 (squared length) inside each part, mean over clips\n{'':>22}"
           + "".join(f"{v:>10}" for v in VERSIONS))
     for name in parts:
-        print(f"{name:>18}" + "".join(f"{np.mean(energy[v, name]):10.3f}" for v in VERSIONS))
+        print(f"{name:>22}" + "".join(f"{np.mean(energy[v, name]):10.3f}" for v in VERSIONS))
 
     out = cfg["paths"]["output_dir"] / "experiments" / f"pitch_patching_{stem}.pt"
     torch.save({"fit_subset": consumer["fit_subset"], "versions": list(VERSIONS), "kept": kept, "x1": x1,
