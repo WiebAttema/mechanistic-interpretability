@@ -187,6 +187,14 @@ def analysis_clips(cfg, dataset, subset=0):
     return picked
 
 
+def random_clips(cfg, dataset, n, exclude=()):
+    """n clips of the whole dataset drawn at random (fixed seed: in their natural class mix, unlike the analysis
+    subsets), leaving out the clip ids in exclude."""
+    clips = [clip for clip in load_index(dataset, cfg) if clip.id not in set(exclude)]
+    picked = np.random.RandomState(0).permutation(len(clips))[:n]
+    return sorted((clips[i] for i in picked), key=lambda c: c.id)
+
+
 def subset_suffix(subset):
     """File name suffix of an analysis subset; subset 0 keeps the original names."""
     return f"_subset{subset}" if subset else ""

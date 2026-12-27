@@ -1,6 +1,6 @@
 """Do emotion models read a speaker's voice pitch as arousal?
 
-Every clip of both analysis subsets is resynthesised by Praat with its whole F0 contour shifted by
+Every clip of both analysis subsets (or --clips random clips of the dataset) is resynthesised by Praat with its whole F0 contour shifted by
 each of SHIFTS semitones (formants and timing untouched), and every model in SWEEP runs on every
 version. The reference is the clip resynthesised unshifted (0 st), so the resynthesis itself cancels
 out. Per model, the arousal-like output (arousal, or P(angry) + P(happy) for the 4-class models) is
@@ -24,7 +24,7 @@ import torch
 from transformers import AutoFeatureExtractor, AutoModelForAudioClassification
 
 from audiointerp.config import load_config
-from audiointerp.data import DATASETS, SAMPLING_RATE, analysis_clips, load_audio
+from audiointerp.data import DATASETS, SAMPLING_RATE, analysis_clips, load_audio, random_clips
 from audiointerp.utils import pick_device
 from experiments.models import MODELS, ModelNames, load_model
 from experiments.praat import mean_f0, resynthesise
@@ -67,6 +67,8 @@ def main(args):
     device = pick_device()
     predictors = {name: load_predictor(name, device, cfg) for name in args.models}
     clips = analysis_clips(cfg, args.dataset, 0) + analysis_clips(cfg, args.dataset, 1)
+    if args.clips:
+        clips = random_clips(cfg, args.dataset, args.clips)
 
     versions = ["original"] + [f"{s:+d} st" for s in SHIFTS]
     outputs = {name: [] for name in predictors}  # per model: (clips, versions, outputs)
@@ -101,7 +103,7 @@ def main(args):
               f"{f'{slope / sd:+.3f} [{(slope - half) / sd:+.3f}, {(slope + half) / sd:+.3f}]':>28}  "
               + " ".join(f"{c:+.2f}" for c in change.mean(axis=0) / sd))
 
-    out = cfg["paths"]["output_dir"] / "experiments" / f"pitch_sweep_{args.dataset}{'_' + args.tag if args.tag else ''}.pt"
+    out = cfg["paths"]["output_dir"] / "experiments" / f"pitch_sweep_{args.dataset}{'_' + args.tag if args.tag else ''}{f'_clips{args.clips}' if args.clips else ''}.pt"
     out.parent.mkdir(parents=True, exist_ok=True)
     torch.save({"shifts": SHIFTS, "versions": versions, "outputs": outputs, "f0": f0,
                 "labels": np.array([clip.label for clip in kept]), "speakers": [clip.speaker for clip in kept],
@@ -115,5 +117,6 @@ if __name__ == "__main__":
     parser.add_argument("--models", nargs="+", default=list(SWEEP), choices=ModelNames(dict.fromkeys([*SWEEP, *MODELS])),
                         help="Default: all of SWEEP; any model of experiments.models also works.")
     parser.add_argument("--tag", help="Added to the output file name (for a run with other models than SWEEP).")
+    parser.add_argument("--clips", type=int, help="This many random clips of the whole dataset, not the analysis subsets.")
     parser.add_argument("--config", help="Config file (default: config.yaml).")
     main(parser.parse_args())

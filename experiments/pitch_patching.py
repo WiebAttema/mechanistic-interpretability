@@ -14,6 +14,7 @@ run with the same --fit-subset and --max-directions.
 
     python -m experiments.pitch_patching --dataset aibo
     python -m experiments.pitch_patching --dataset aibo --fit-subset 0
+    python -m experiments.pitch_patching --dataset msppodcast --config config.emodb.yaml --layer 3 --clips 2500
 """
 import argparse
 from collections import defaultdict
@@ -23,7 +24,7 @@ import torch
 
 from audiointerp.ablate_dim import random_subspace
 from audiointerp.config import load_config
-from audiointerp.data import DATASETS, analysis_clips, load_audio
+from audiointerp.data import DATASETS, analysis_clips, load_audio, random_clips
 from audiointerp.utils import pick_device
 from experiments.models import MODEL, MODELS, editable, load_model, run_name
 from experiments.praat import resynthesise
@@ -51,6 +52,8 @@ def main(args):
     stem = run_name(args.dataset, args.model, args.max_directions, args.fit_subset, args.layer)
     consumer = torch.load(cfg["paths"]["output_dir"] / "experiments" / f"emotion_consumer_{stem}.pt", weights_only=False)
     clips = analysis_clips(cfg, args.dataset, 1 - consumer["fit_subset"])
+    if args.clips:  # random clips of the whole dataset instead, the fit clips left out
+        clips = random_clips(cfg, args.dataset, args.clips, {c.id for c in analysis_clips(cfg, args.dataset, args.fit_subset)})
     device = pick_device()
     encoder, head = load_model(args.model, device, cfg)
     run = editable(encoder, head, args.layer)
@@ -114,7 +117,7 @@ def main(args):
     for name in parts:
         print(f"{name:>22}" + "".join(f"{np.mean(energy[v, name]):10.3f}" for v in VERSIONS))
 
-    out = cfg["paths"]["output_dir"] / "experiments" / f"pitch_patching_{stem}.pt"
+    out = cfg["paths"]["output_dir"] / "experiments" / f"pitch_patching_{stem}{f'_clips{args.clips}' if args.clips else ''}.pt"
     torch.save({"fit_subset": consumer["fit_subset"], "versions": list(VERSIONS), "kept": kept, "x1": x1,
                 "change": change, "carried": carried, "share": share, "interval": interval, "energy": dict(energy),
                 "spread": spread}, out)
@@ -132,5 +135,7 @@ if __name__ == "__main__":
     parser.add_argument("--controls", type=int, default=5, help="Random subspaces of the same size.")
     parser.add_argument("--layer", type=int, default=0,
                         help="Edit the frames going into this transformer block (layer_<k>), not layer_0.")
+    parser.add_argument("--clips", type=int,
+                        help="Test on this many random clips of the whole dataset (not the fit clips), not the other subset.")
     parser.add_argument("--config", help="Config file (default: config.yaml).")
     main(parser.parse_args())

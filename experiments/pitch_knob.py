@@ -22,7 +22,7 @@ import numpy as np
 import torch
 
 from audiointerp.config import load_config
-from audiointerp.data import DATASETS, analysis_clips, load_audio
+from audiointerp.data import DATASETS, analysis_clips, load_audio, random_clips
 from audiointerp.frame_correlation import frame_centres
 from audiointerp.utils import pick_device
 from experiments.models import MODEL, MODELS, editable, frame_layout, load_model, run_name
@@ -75,6 +75,9 @@ def main(args):
               f"{float(knob.norm() ** 2 / move.norm() ** 2):.2f} of the whole move's squared length")
 
     clips = analysis_clips(cfg, args.dataset, 1 - args.fit_subset)
+    if args.clips:  # random clips of the whole dataset instead, the fit clips left out
+        clips = random_clips(cfg, args.dataset, args.clips, {c.id for c in analysis_clips(cfg, args.dataset, args.fit_subset)})
+        stem += f"_clips{args.clips}"
     outputs, kept = defaultdict(list), []
     for i, clip in enumerate(clips):
         if (audio := shifted(clip)) is None:
@@ -127,5 +130,7 @@ if __name__ == "__main__":
                         help="Test the directions of this dataset's pitch_knob run instead of fitting them here.")
     parser.add_argument("--layer", type=int, default=0,
                         help="Edit the frames going into this transformer block (layer_<k>), not layer_0.")
+    parser.add_argument("--clips", type=int,
+                        help="Test on this many random clips of the whole dataset (not the fit clips), not the other subset.")
     parser.add_argument("--config", help="Config file (default: config.yaml).")
     main(parser.parse_args())
