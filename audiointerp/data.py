@@ -95,8 +95,8 @@ def _cremad_index(cache_root):
     return clips
 
 
-def msp_labels(root):
-    """MSP-Podcast's consensus labels of the MSP_TEST clips no MSP-Podcast model was trained on, indexed by
+def msp_labels(root, partitions=MSP_TEST):
+    """MSP-Podcast's consensus labels of the clips of partitions (default MSP_TEST) no MSP-Podcast model was trained on, indexed by
     file name: EmoClass, EmoAct (the listeners' mean arousal, 1 to 7), EmoVal, EmoDom, SpkrID, Gender.
     About 1% of the audio is in the release twice under two names (whole episodes under two podcast
     numbers, each copy with its own labels); kept, as agreed with the supervisor (17 Dec 2026)."""
@@ -112,7 +112,7 @@ def msp_labels(root):
             partition, _, name = line.partition(";")
             if not partition.strip().startswith("Test"):
                 seen.add(name.strip())
-    return labels[labels["Split_Set"].isin(MSP_TEST) & ~labels.index.isin(seen)]
+    return labels[labels["Split_Set"].isin(partitions) & ~labels.index.isin(seen)]
 
 
 def _msppodcast_index(root):

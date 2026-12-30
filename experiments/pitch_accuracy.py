@@ -1,7 +1,7 @@
 """How much of the models' accuracy goes through the pitch directions?
 
-Every clip of MSP-Podcast's MSP_TEST partitions (audiointerp.data.msp_labels), except the clips the
-pitch subspace Q was fitted on, runs through the model normally and with Q edited at the input of
+Every clip of MSP-Podcast's MSP_TEST partitions (audiointerp.data.msp_labels; another with --partition, e.g.
+Test2 or Development: other speakers), except the clips the pitch subspace Q was fitted on, runs through the model normally and with Q edited at the input of
 block --layer, the two edits of emotion_consumer:
 - pitch removed: every frame gets the average coordinates in Q (level and melody gone);
 - melody flattened: the movement within the clip in Q set to 0 (the clip keeps its level).
@@ -56,12 +56,12 @@ def main(args):
         edits[f"{what} removed"] = replace(Q, mean)
         edits[f"{what} melody flattened"] = scale_movement(Q, mean, 0)
 
-    labels = msp_labels(cfg["paths"]["msppodcast"])
+    labels = msp_labels(cfg["paths"]["msppodcast"], (args.partition,))
     fitted = {clip.id for clip in analysis_clips(cfg, DATASET, args.fit_subset)}
     labels = labels[[Path(name).stem not in fitted for name in labels.index]]
     if args.max_clips:
         labels = labels.sample(n=min(args.max_clips, len(labels)), random_state=0)
-    print(f"edits at layer_{args.layer}; pitch subspace {k} directions; {len(labels)} clips "
+    print(f"edits at layer_{args.layer}; pitch subspace {k} directions; {args.partition}: {len(labels)} clips "
           f"({len(fitted)} fit clips left out), {labels['SpkrID'].nunique()} speakers")
 
     root, max_duration = Path(cfg["paths"]["msppodcast"]), cfg["max_duration_sec"][DATASET]
@@ -98,7 +98,7 @@ def main(args):
                 row += f"{cell:>34}"
             print(f"{edit_name:>24}{row}")
 
-    out = cfg["paths"]["output_dir"] / "experiments" / f"pitch_accuracy_{stem}.pt"
+    out = cfg["paths"]["output_dir"] / "experiments" / f"pitch_accuracy_{stem}{'' if args.partition == 'Test1' else '_' + args.partition}.pt"
     out.parent.mkdir(parents=True, exist_ok=True)
     torch.save({"model": args.model, "outputs_names": head.outputs, "layer": args.layer, "fit_subset": args.fit_subset,
                 "clips": list(labels.index), "speakers": labels["SpkrID"].tolist(), "gender": gender.tolist(),
@@ -115,6 +115,7 @@ if __name__ == "__main__":
                         help="The emotion_consumer run whose pitch subspace is used; its fit clips are left out.")
     parser.add_argument("--controls", type=int, default=3, help="How many random subspaces.")
     parser.add_argument("--resamples", type=int, default=1000, help="Speaker resamples for the intervals.")
+    parser.add_argument("--partition", default="Test1", help="MSP-Podcast partition: Test1, Test2 or Development.")
     parser.add_argument("--max-clips", type=int, help="At most this many random clips (for a quick check).")
     parser.add_argument("--config", help="Config file (default: config.yaml).")
     main(parser.parse_args())
