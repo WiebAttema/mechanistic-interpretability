@@ -107,8 +107,8 @@ def msp_labels(root, partitions=MSP_TEST):
     labels = pd.read_csv(Path(root) / "Labels" / "labels_consensus.csv", index_col="FileName", dtype={"SpkrID": str})
     seen = set()  # lines are "<partition>; <file name>"
     for version in MSP_TRAINED_ON:
-        partitions = Path(root) / "Previous_releases_information" / "previous_releases_info" / version / "Partitions.txt"
-        for line in partitions.read_text().splitlines():
+        release = Path(root) / "Previous_releases_information" / "previous_releases_info" / version / "Partitions.txt"
+        for line in release.read_text().splitlines():
             partition, _, name = line.partition(";")
             if not partition.strip().startswith("Test"):
                 seen.add(name.strip())
